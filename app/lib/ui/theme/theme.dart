@@ -3,6 +3,7 @@ export 'app_icons.dart';
 export 'app_theme.dart';
 export 'backdrop.dart';
 export 'feather.dart';
+export 'frame_clock.dart';
 export 'glass.dart';
 export 'ink_glow.dart';
 export 'liquid_glass.dart';

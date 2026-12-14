@@ -10,8 +10,6 @@ import '../../state/agy_config_state.dart';
 import '../../state/pet_state.dart';
 import '../../state/plugin_detail_state.dart';
 import '../../state/plugin_marketplace_state.dart';
-import '../../state/plugin_preflight.dart';
-import '../../state/runtime_state.dart';
 import '../common/app_dialog.dart';
 import '../common/brief_notice.dart';
 import '../common/liquid_controls.dart';
@@ -24,7 +22,6 @@ import '../theme/theme.dart';
 import 'plugin_brand_icon.dart';
 import 'plugin_marketplace_view.dart';
 import 'plugin_readme_image.dart';
-import 'plugin_runtime_deps_sheet.dart';
 
 /// Full-page Antigravity Desktop-parity detail view for any Marketplace or
 /// installed plugin: real brand icon, starter prompts, Overview (screenshots +
@@ -49,8 +46,6 @@ class PluginDetailPage extends ConsumerStatefulWidget {
 class _PluginDetailPageState extends ConsumerState<PluginDetailPage> {
   int _tab = 0; // 0: 概览, 1: 操作技能, 2: 权限与MCP, 3: 智能体规则
   late PluginDetailBundle _detail;
-  PluginCredentialSpec? _credSpec;
-  PluginPreflightReport? _preflight;
   bool _loadingDetail = false;
 
   @override
@@ -77,10 +72,6 @@ class _PluginDetailPageState extends ConsumerState<PluginDetailPage> {
     final cli =
         market.cliInstalledById[widget.entry.id.toLowerCase()] ??
         widget.initialCliPlugin;
-    final dirPath = (local?.dirPath.isNotEmpty == true
-            ? local!.dirPath
-            : cli?.path) ??
-        '';
 
     if (mounted) setState(() => _loadingDetail = true);
     try {
@@ -90,32 +81,9 @@ class _PluginDetailPageState extends ConsumerState<PluginDetailPage> {
         cliPlugin: cli,
         allowNetwork: allowNetwork,
       );
-      PluginCredentialSpec? credSpec;
-      PluginPreflightReport? preflight;
-      if (local != null || cli != null) {
-        final homePath = ref.read(localRuntimeProvider).status.homePath ?? '';
-        credSpec = await inspectPluginCredentials(
-          pluginId: widget.entry.id,
-          pluginDir: dirPath,
-          globalConfigJsonPath: config.globalConfigJsonPath,
-          homePath: homePath,
-          mobileCompatHint: widget.entry.mobileCompat,
-        );
-        preflight = await runPluginPreflight(
-          pluginId: widget.entry.id,
-          pluginDir: dirPath,
-          credSpec: credSpec,
-          toolchain: ref.read(runtimeToolchainProvider),
-          activeMcpServers: config.mcpServers,
-          mobileCompat: widget.entry.mobileCompat,
-          homePath: homePath,
-        );
-      }
       if (mounted) {
         setState(() {
           _detail = loaded;
-          _credSpec = credSpec;
-          _preflight = preflight;
           _loadingDetail = false;
         });
       }
@@ -126,33 +94,6 @@ class _PluginDetailPageState extends ConsumerState<PluginDetailPage> {
           _loadingDetail = false;
         });
       }
-    }
-  }
-
-  Future<void> _openCredentialsSheet(AgyPluginItem? local, String dirPath) async {
-    await showPluginCredentialsSheet(
-      context,
-      ref,
-      pluginId: widget.entry.id,
-      displayName: widget.entry.displayName,
-      pluginDir: dirPath,
-      iconUrl: widget.entry.iconUrl,
-      localPlugin: local,
-      mobileCompat: widget.entry.mobileCompat,
-    );
-    if (mounted) {
-      unawaited(_loadRichDetail());
-    }
-  }
-
-  Future<void> _openRuntimeDepsSheet(List<String> highlightTools) async {
-    await showPluginRuntimeDepsSheet(
-      context,
-      ref,
-      highlightTools: highlightTools,
-    );
-    if (mounted) {
-      unawaited(_loadRichDetail());
     }
   }
 
@@ -175,26 +116,13 @@ class _PluginDetailPageState extends ConsumerState<PluginDetailPage> {
   Future<void> _installPlugin() async {
     final res = await ref
         .read(pluginMarketplaceProvider.notifier)
-        .installPlugin(
-          widget.entry.installTarget,
-          knownId: widget.entry.id,
-          mobileCompatHint: widget.entry.mobileCompat,
-        );
+        .installPlugin(widget.entry.installTarget, knownId: widget.entry.id);
     if (!mounted) return;
-    if (!res.ok) {
-      await showPluginInstallErrorDialog(
-        context,
-        target: widget.entry.installTarget,
-        displayName: widget.entry.displayName,
-        result: res,
-      );
-      return;
-    }
     showBriefNotice(context, res.message);
-    await _loadRichDetail();
-    if (!mounted) return;
-    if (res.needsCredentialSetup ||
-        widget.entry.mobileCompat == PluginMobileCompat.oauth) {
+    if (res.ok) {
+      unawaited(_loadRichDetail());
+    }
+    if (res.ok && res.needsCredentialSetup) {
       final updatedLocal = ref
           .read(agyConfigProvider)
           .plugins
@@ -207,9 +135,16 @@ class _PluginDetailPageState extends ConsumerState<PluginDetailPage> {
           .read(pluginMarketplaceProvider)
           .cliInstalledById[widget.entry.id.toLowerCase()];
       final dir = updatedLocal?.dirPath ?? updatedCli?.path ?? '';
-      if (dir.isNotEmpty ||
-          widget.entry.mobileCompat == PluginMobileCompat.oauth) {
-        await _openCredentialsSheet(updatedLocal, dir);
+      if (dir.isNotEmpty) {
+        await showPluginCredentialsSheet(
+          context,
+          ref,
+          pluginId: widget.entry.id,
+          displayName: widget.entry.displayName,
+          pluginDir: dir,
+          iconUrl: widget.entry.iconUrl,
+          localPlugin: updatedLocal,
+        );
       }
     }
   }
@@ -277,15 +212,6 @@ class _PluginDetailPageState extends ConsumerState<PluginDetailPage> {
               ? cli!.version
               : (local?.version ?? ''));
 
-    ref.listen<RuntimeToolchainStatus>(runtimeToolchainProvider, (prev, next) {
-      if (!installed) return;
-      if (prev?.probed != next.probed ||
-          prev?.installedCoreCount != next.installedCoreCount ||
-          prev?.available.length != next.available.length) {
-        unawaited(_loadRichDetail());
-      }
-    });
-
     final primaryExternalUrl = entry.repoUrl.isNotEmpty
         ? entry.repoUrl
         : (entry.homepageUrl.isNotEmpty ? entry.homepageUrl : entry.docsUrl);
@@ -321,19 +247,6 @@ class _PluginDetailPageState extends ConsumerState<PluginDetailPage> {
           dirPath: dirPath,
           local: local,
         ),
-
-        // 1.5 Live Preflight Health Check Card (for installed plugins)
-        if (installed && _preflight != null) ...[
-          const SizedBox(height: 12),
-          _buildPreflightCard(
-            context,
-            report: _preflight!,
-            scheme: scheme,
-            dsh: dsh,
-            local: local,
-            dirPath: dirPath,
-          ),
-        ],
 
         // 2. Starter Prompt Chips (mirrors Antigravity Desktop top card)
         if (_detail.suggestedPrompts.isNotEmpty) ...[
@@ -410,164 +323,6 @@ class _PluginDetailPageState extends ConsumerState<PluginDetailPage> {
 
         const SizedBox(height: 24),
       ],
-    );
-  }
-
-  Widget _buildPreflightCard(
-    BuildContext context, {
-    required PluginPreflightReport report,
-    required ColorScheme scheme,
-    required DshColors dsh,
-    required AgyPluginItem? local,
-    required String dirPath,
-  }) {
-    final tint = switch (report.level) {
-      PluginReadinessLevel.ready => dsh.success,
-      PluginReadinessLevel.needsAuth => scheme.primary,
-      PluginReadinessLevel.needsCredentials => dsh.warning,
-      PluginReadinessLevel.missingDeps => dsh.warning,
-      PluginReadinessLevel.desktopOnly => dsh.textTertiary,
-    };
-    final headerIcon = switch (report.level) {
-      PluginReadinessLevel.ready => AppIcons.verified,
-      PluginReadinessLevel.needsAuth => AppIcons.lock,
-      PluginReadinessLevel.needsCredentials => AppIcons.apiKey,
-      PluginReadinessLevel.missingDeps => AppIcons.download,
-      PluginReadinessLevel.desktopOnly => AppIcons.computer,
-    };
-
-    return Padding(
-      key: ValueKey('plugin-preflight-card-${report.pluginId}'),
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: GlassSurface(
-        tier: GlassTier.card,
-        borderRadius: AppShape.radiusLg,
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Icon(headerIcon, size: 17, color: tint),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '运行前体检',
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-                _DetailTag(label: report.level.badge, color: tint),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              report.summary,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-                height: 1.4,
-              ),
-            ),
-            if (report.checks.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              for (var i = 0; i < report.checks.length; i++) ...[
-                if (i > 0) const SizedBox(height: 6),
-                Builder(
-                  builder: (context) {
-                    final item = report.checks[i];
-                    final itemColor = switch (item.tone) {
-                      PluginPreflightCheckTone.ok => dsh.success,
-                      PluginPreflightCheckTone.warn => dsh.warning,
-                      PluginPreflightCheckTone.info => scheme.onSurfaceVariant,
-                    };
-                    final itemIcon = switch (item.tone) {
-                      PluginPreflightCheckTone.ok => AppIcons.verified,
-                      PluginPreflightCheckTone.warn => AppIcons.warning,
-                      PluginPreflightCheckTone.info => AppIcons.info,
-                    };
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.only(top: 1.5),
-                          child: Icon(itemIcon, size: 14, color: itemColor),
-                        ),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                item.title,
-                                style: Theme.of(context).textTheme.bodySmall
-                                    ?.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                      color: scheme.onSurface,
-                                    ),
-                              ),
-                              if (item.detail.isNotEmpty)
-                                Text(
-                                  item.detail,
-                                  style: Theme.of(context).textTheme.bodySmall
-                                      ?.copyWith(
-                                        fontSize: 11.5,
-                                        color: scheme.onSurfaceVariant,
-                                        height: 1.35,
-                                      ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ],
-            ],
-            if (report.needsCredentials ||
-                report.needsOAuth ||
-                report.missingTools.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  if (report.needsCredentials || report.needsOAuth)
-                    FilledButton.tonalIcon(
-                      key: ValueKey('plugin-preflight-auth-${report.pluginId}'),
-                      onPressed: () =>
-                          unawaited(_openCredentialsSheet(local, dirPath)),
-                      icon: Icon(
-                        report.needsCredentials
-                            ? AppIcons.apiKey
-                            : AppIcons.lock,
-                        size: 16,
-                      ),
-                      label: Text(
-                        report.needsCredentials
-                            ? '立即填写 API 密钥 / 变量'
-                            : '立即完成 OAuth 登录授权',
-                      ),
-                    ),
-                  if (report.missingTools.isNotEmpty)
-                    FilledButton.tonalIcon(
-                      key: ValueKey(
-                        'plugin-preflight-install-deps-${report.pluginId}',
-                      ),
-                      onPressed: () =>
-                          unawaited(_openRuntimeDepsSheet(report.missingTools)),
-                      icon: const Icon(AppIcons.download, size: 16),
-                      label: Text(
-                        '一键安装缺失运行库 (${report.missingTools.join(' / ')})',
-                      ),
-                    ),
-                ],
-              ),
-            ],
-          ],
-        ),
-      ),
     );
   }
 
@@ -728,101 +483,64 @@ class _PluginDetailPageState extends ConsumerState<PluginDetailPage> {
                 ],
               )
             else
-              Builder(
-                builder: (context) {
-                  final credSpec = _credSpec;
-                  final needsOAuthLogin =
-                      (credSpec?.hasUnauthorizedOAuth ?? false) ||
-                      (credSpec == null &&
-                          entry.mobileCompat == PluginMobileCompat.oauth);
-                  final allOAuthReady =
-                      credSpec != null &&
-                      credSpec.hasOAuth &&
-                      !credSpec.hasUnauthorizedOAuth;
-                  final canOpenAuth =
-                      dirPath.isNotEmpty ||
-                      entry.mobileCompat == PluginMobileCompat.oauth;
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: needsOAuthLogin
-                                ? FilledButton.icon(
-                                    key: ValueKey('detail-oauth-${entry.id}'),
-                                    onPressed: canOpenAuth
-                                        ? () => unawaited(
-                                            _openCredentialsSheet(
-                                              local,
-                                              dirPath,
-                                            ),
-                                          )
-                                        : null,
-                                    icon: const Icon(AppIcons.browser, size: 16),
-                                    label: const Text('登录授权 OAuth'),
-                                  )
-                                : OutlinedButton.icon(
-                                    key: ValueKey('detail-cred-${entry.id}'),
-                                    onPressed: canOpenAuth
-                                        ? () => unawaited(
-                                            _openCredentialsSheet(
-                                              local,
-                                              dirPath,
-                                            ),
-                                          )
-                                        : null,
-                                    icon: Icon(
-                                      allOAuthReady
-                                          ? AppIcons.verified
-                                          : AppIcons.apiKey,
-                                      size: 16,
-                                      color: allOAuthReady ? dsh.success : null,
-                                    ),
-                                    label: Text(
-                                      allOAuthReady
-                                          ? '已授权 · 管理 OAuth'
-                                          : '配置凭据 / OAuth',
-                                    ),
-                                  ),
-                          ),
-                          const SizedBox(width: 10),
-                          LiquidToggle(
-                            value: enabled,
-                            onChanged: (v) async {
-                              final res = await ref
-                                  .read(pluginMarketplaceProvider.notifier)
-                                  .setPluginEnabled(
-                                    entry.id,
-                                    v,
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: dirPath.isEmpty
+                              ? null
+                              : () => unawaited(
+                                  showPluginCredentialsSheet(
+                                    context,
+                                    ref,
+                                    pluginId: entry.id,
+                                    displayName: entry.displayName,
+                                    pluginDir: dirPath,
+                                    iconUrl: entry.iconUrl,
                                     localPlugin: local,
-                                  );
-                              if (!context.mounted) return;
-                              showBriefNotice(context, res.message);
-                              if (res.needsCredentialSetup && canOpenAuth) {
-                                await _openCredentialsSheet(local, dirPath);
-                              }
-                            },
-                          ),
-                        ],
+                                  ),
+                                ),
+                          icon: const Icon(AppIcons.apiKey, size: 16),
+                          label: const Text('配置凭据 / OAuth'),
+                        ),
                       ),
-                      const SizedBox(height: 8),
-                      TextButton.icon(
-                        onPressed: () =>
-                            unawaited(_confirmUninstall(local, dirPath)),
-                        icon: Icon(
-                          AppIcons.delete,
-                          size: 16,
-                          color: scheme.error,
-                        ),
-                        label: Text(
-                          '卸载插件',
-                          style: TextStyle(color: scheme.error),
-                        ),
+                      const SizedBox(width: 10),
+                      LiquidToggle(
+                        value: enabled,
+                        onChanged: (v) async {
+                          final res = await ref
+                              .read(pluginMarketplaceProvider.notifier)
+                              .setPluginEnabled(entry.id, v, localPlugin: local);
+                          if (!context.mounted) return;
+                          showBriefNotice(context, res.message);
+                          if (res.needsCredentialSetup && dirPath.isNotEmpty) {
+                            await showPluginCredentialsSheet(
+                              context,
+                              ref,
+                              pluginId: entry.id,
+                              displayName: entry.displayName,
+                              pluginDir: dirPath,
+                              iconUrl: entry.iconUrl,
+                              localPlugin: local,
+                            );
+                          }
+                        },
                       ),
                     ],
-                  );
-                },
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton.icon(
+                    onPressed: () => unawaited(_confirmUninstall(local, dirPath)),
+                    icon: Icon(AppIcons.delete, size: 16, color: scheme.error),
+                    label: Text(
+                      '卸载插件',
+                      style: TextStyle(color: scheme.error),
+                    ),
+                  ),
+                ],
               ),
           ],
         ),
@@ -1597,92 +1315,46 @@ class _PluginDetailPageState extends ConsumerState<PluginDetailPage> {
       if (installed &&
           (entry.mobileCompat == PluginMobileCompat.oauth ||
               entry.mobileCompat == PluginMobileCompat.apiKey ||
-              _detail.mcpServers.isNotEmpty ||
-              (_credSpec?.hasAnyAuth ?? false)))
-        Builder(
-          builder: (context) {
-            final cliLauncher = _credSpec?.oauthServers
-                .map((s) => s.cliLauncher)
-                .whereType<PluginCliLauncherInfo>()
-                .firstOrNull;
-            return Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  if (dirPath.isNotEmpty ||
-                      entry.mobileCompat == PluginMobileCompat.oauth)
-                    FilledButton.tonalIcon(
-                      onPressed: () =>
-                          unawaited(_openCredentialsSheet(local, dirPath)),
-                      icon: Icon(
-                        entry.mobileCompat == PluginMobileCompat.oauth ||
-                                cliLauncher != null
-                            ? AppIcons.browser
-                            : AppIcons.apiKey,
-                        size: 16,
-                      ),
-                      label: Text(
-                        entry.mobileCompat == PluginMobileCompat.oauth ||
-                                cliLauncher != null
-                            ? '浏览器 OAuth 授权 / 凭据'
-                            : '配置 API 密钥 / 变量',
-                      ),
+              _detail.mcpServers.isNotEmpty))
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (dirPath.isNotEmpty)
+                FilledButton.tonalIcon(
+                  onPressed: () => unawaited(
+                    showPluginCredentialsSheet(
+                      context,
+                      ref,
+                      pluginId: entry.id,
+                      displayName: entry.displayName,
+                      pluginDir: dirPath,
+                      iconUrl: entry.iconUrl,
+                      localPlugin: local,
                     ),
-                  if (cliLauncher != null)
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        final runtime = ref.read(localRuntimeProvider).status;
-                        final homePath = runtime.homePath ?? '';
-                        final isLinuxContainer =
-                            runtime.executionMode == 'appine' ||
-                            runtime.executionMode == 'proot';
-                        final cmd = cliLauncher.terminalLoginCommand(
-                          homePath,
-                          isLinuxContainer: isLinuxContainer,
-                        );
-                        unawaited(Clipboard.setData(ClipboardData(text: cmd)));
-                        showBriefNotice(
-                          context,
-                          '正在终端运行 ${cliLauncher.toolName} auth login',
-                        );
-                        unawaited(
-                          Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) =>
-                                  TerminalScreen(initialCommand: cmd),
-                            ),
-                          ),
-                        );
-                      },
-                      icon: const Icon(AppIcons.terminal, size: 16),
-                      label: Text('终端运行 ${cliLauncher.toolName} auth login'),
-                    )
-                  else if (entry.mobileCompat == PluginMobileCompat.oauth ||
-                      _detail.mcpServers.any((s) => s.requiresOAuth))
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        unawaited(
-                          Clipboard.setData(const ClipboardData(text: '/mcp')),
-                        );
-                        showBriefNotice(context, '已复制 /mcp，正在终端启动 agy');
-                        unawaited(
-                          Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) =>
-                                  const TerminalScreen(initialCommand: 'agy'),
-                            ),
-                          ),
-                        );
-                      },
-                      icon: const Icon(AppIcons.terminal, size: 16),
-                      label: const Text('打开终端执行 /mcp 授权'),
-                    ),
-                ],
-              ),
-            );
-          },
+                  ),
+                  icon: const Icon(AppIcons.apiKey, size: 16),
+                  label: const Text('配置 API 密钥 / 变量'),
+                ),
+              if (entry.mobileCompat == PluginMobileCompat.oauth ||
+                  _detail.mcpServers.any((s) => s.requiresOAuth))
+                OutlinedButton.icon(
+                  onPressed: () {
+                    unawaited(
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const TerminalScreen(),
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(AppIcons.terminal, size: 16),
+                  label: const Text('打开终端执行 /mcp 授权'),
+                ),
+            ],
+          ),
         ),
     ];
   }

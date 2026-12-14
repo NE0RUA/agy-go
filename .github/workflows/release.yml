@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v2.0.0)"
+        description: "Release tag (e.g. v1.0.0)"
         required: true
         type: string
       title:
@@ -14,11 +14,6 @@ on:
         type: string
       ci_run_id:
         description: "Optional CI & Test APK run ID to reuse already-built APKs"
-        required: false
-        default: ""
-        type: string
-      notes_file:
-        description: "Optional repository path to custom release notes markdown body"
         required: false
         default: ""
         type: string
@@ -38,19 +33,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
-      - name: Verify Appine kernel patch, Host-FUSE/SAF-FUSE bridge, and E2E AArch64 ELF test
+      - name: Verify Appine kernel patch, Host-FUSE bridge, and E2E AArch64 ELF test
         run: bash runtime/build-appine.sh --host-test
-      - name: Cross-compile libappine_run.so for Android arm64-v8a (API 30)
+      - name: Cross-compile libappine_run.so and bundle Debian 13 rootfs
         run: |
           set -euo pipefail
-          bash runtime/build-appine.sh
-          file runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
+          bash runtime/build-appine.sh --with-rootfs
+          test -f runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
+          test -f runtime/out/arm64-v8a/assets/runtime/appine-debian13.tar.gz
           ls -lh runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
-      - name: Upload libappine_run.so build artifact
+          ls -lh runtime/out/arm64-v8a/assets/runtime/appine-debian13.tar.gz
+      - name: Upload Appine arm64 bundle artifact
         uses: actions/upload-artifact@v4
         with:
-          name: release-appine-run-arm64
-          path: runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
+          name: release-appine-bundle-arm64
+          path: runtime/out/arm64-v8a
           retention-days: 1
           if-no-files-found: error
 
@@ -116,14 +113,17 @@ jobs:
           flutter pub get
           flutter analyze
           flutter test
-      - name: Stage prebuilt Appine arm64 runner (libappine_run.so)
+      - name: Stage prebuilt Appine arm64 bundle (runner + Debian 13 rootfs)
         uses: actions/download-artifact@v4
         with:
-          name: release-appine-run-arm64
-          path: runtime/out/arm64-v8a/jniLibs/arm64-v8a
-      - name: Ensure libappine_run.so executable bit
-        run: chmod +x runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
-      - name: Build Android arm64 standard release APK
+          name: release-appine-bundle-arm64
+          path: runtime/out/arm64-v8a
+      - name: Verify Appine bundle
+        run: |
+          set -euo pipefail
+          chmod +x runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
+          test -f runtime/out/arm64-v8a/assets/runtime/appine-debian13.tar.gz
+      - name: Build Android arm64 standard release APK (with Appine Debian 13)
         env:
           AGY_KEYSTORE_BASE64: ${{ secrets.AGY_KEYSTORE_BASE64 }}
           AGY_KEYSTORE_PASSWORD: ${{ secrets.AGY_KEYSTORE_PASSWORD }}
@@ -135,16 +135,10 @@ jobs:
             export AGY_KEYSTORE_PATH="$RUNNER_TEMP/agy-signing.jks"
             printf '%s' "$AGY_KEYSTORE_BASE64" | base64 -d > "$AGY_KEYSTORE_PATH"
           fi
-          for attempt in 1 2 3; do
-            if bash tooling/build-apk.sh --release --abi arm64; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            sleep $((attempt * 20))
-          done
+          bash tooling/build-apk.sh --release --abi arm64
           cp app/build/app/outputs/flutter-apk/app-release.apk agy-go-arm64.apk
+          unzip -Z1 agy-go-arm64.apk | grep -Fx 'lib/arm64-v8a/libappine_run.so'
+          unzip -Z1 agy-go-arm64.apk | grep -Fx 'assets/runtime/appine-debian13.tar.gz'
       - name: Upload standard release APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -211,13 +205,19 @@ jobs:
           cache: true
       - name: Build bundled PRoot Ubuntu 24.04 arm64 rootfs
         run: bash runtime/build-rootfs.sh arm64-v8a
-      - name: Stage prebuilt Appine arm64 runner (libappine_run.so)
+      - name: Stage prebuilt Appine arm64 bundle (runner + Debian 13 rootfs)
         uses: actions/download-artifact@v4
         with:
-          name: release-appine-run-arm64
-          path: runtime/out/arm64-v8a/jniLibs/arm64-v8a
-      - name: Ensure libappine_run.so executable bit
-        run: chmod +x runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
+          name: release-appine-bundle-arm64
+          path: runtime/out/arm64-v8a
+      - name: Verify Appine + PRoot runtime bundle
+        run: |
+          set -euo pipefail
+          chmod +x runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
+          test -f runtime/out/arm64-v8a/assets/runtime/appine-debian13.tar.gz
+          test -f runtime/out/arm64-v8a/assets/runtime/rootfs.tar.xz
+          test -f runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
+          test -f runtime/out/arm64-v8a/jniLibs/arm64-v8a/libproot.so
       - name: Build Android arm64 PRoot release APK
         env:
           AGY_KEYSTORE_BASE64: ${{ secrets.AGY_KEYSTORE_BASE64 }}
@@ -230,16 +230,12 @@ jobs:
             export AGY_KEYSTORE_PATH="$RUNNER_TEMP/agy-signing.jks"
             printf '%s' "$AGY_KEYSTORE_BASE64" | base64 -d > "$AGY_KEYSTORE_PATH"
           fi
-          for attempt in 1 2 3; do
-            if bash tooling/build-apk.sh --release --abi arm64; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            sleep $((attempt * 20))
-          done
+          bash tooling/build-apk.sh --release --abi arm64
           cp app/build/app/outputs/flutter-apk/app-release.apk agy-go-arm64-proot.apk
+          unzip -Z1 agy-go-arm64-proot.apk | grep -Fx 'lib/arm64-v8a/libappine_run.so'
+          unzip -Z1 agy-go-arm64-proot.apk | grep -Fx 'assets/runtime/appine-debian13.tar.gz'
+          unzip -Z1 agy-go-arm64-proot.apk | grep -Fx 'lib/arm64-v8a/libproot.so'
+          unzip -Z1 agy-go-arm64-proot.apk | grep -Fx 'assets/runtime/rootfs.tar.xz'
       - name: Upload PRoot release APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -249,12 +245,10 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [build-standard, build-proot]
+    needs: [appine-runner, build-standard, build-proot]
     if: ${{ always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
       - name: Download newly built standard APK
         if: ${{ inputs.ci_run_id == '' }}
         uses: actions/download-artifact@v4
@@ -291,7 +285,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REL_TAG: ${{ inputs.tag }}
           REL_TITLE: ${{ inputs.title }}
-          NOTES_FILE: ${{ inputs.notes_file }}
           TARGET_REF: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -312,54 +305,26 @@ jobs:
           cat <<EOF > release-notes.md
           ## $TITLE
 
-          Google Antigravity CLI (\`agy\`) Android 手机客户端、本机运行环境与全功能助手。
+          Google Antigravity CLI (\`agy\`) Android 手机客户端与本机运行环境 — **NE0RUA 二次修改优化版**（基于开源项目 [\`Kailian5922/agy-go\`](https://github.com/Kailian5922/agy-go) 进行性能与交互优化，遵循 GNU AGPL-3.0 协议开源）。
 
-          ### 📦 安装包选择（Android 8+ / \`arm64-v8a\`）
+          ### 安装包选择（Android 8+ / \`arm64-v8a\`）
 
-          两个安装包使用相同包名（\`io.github.kailian5922.agy_go\`）与固定发布签名，可从 \`v1.0.0\` 及旧测试包直接覆盖升级，并支持应用内「设置 › 检查应用更新」一键校验更新：
+          两个安装包使用相同包名（\`io.github.kailian5922.agy_go\`）与发布签名，支持应用内「设置 › 检查应用更新」直连 \`NE0RUA/agy-go\` 自动校验并覆盖升级：
 
           1. **标准版（推荐）— \`agy-go-arm64.apk\`（$STD_SIZE）**
-             - 内置 **Appine Linux 无头引擎（\`libappine_run.so\`）** 与 136 套官方插件图标，Android 11+ 默认使用 **Appine Debian 13**（应用内按需拉取校验镜像），同时支持一键切换 **原生 Android Bionic** 及按需下载 **PRoot Ubuntu 24.04**。
+             - **已离线打包 Appine 用户态内核（\`libappine_run.so\`）与 Debian 13 (\`trixie\`) arm64 镜像**，安装即用完整 Linux 环境（Android 11+），无需在应用内额外下载 rootfs；同时保留原生 Bionic 与按需 PRoot Ubuntu。
              - SHA-256: \`$STD_SHA\`
-          2. **PRoot 离线版 — \`agy-go-arm64-proot.apk\`（$PROOT_SIZE）**
-             - 除内置 Appine 引擎外，额外离线打包 PRoot 与完整 **Ubuntu 24.04 arm64 rootfs**，开箱即可使用完整 Linux 工具链。
+          2. **全量离线版（Appine + PRoot）— \`agy-go-arm64-proot.apk\`（$PROOT_SIZE）**
+             - 在离线内置 **Appine Debian 13** 的基础上，额外内置完整 **PRoot + Ubuntu 24.04 arm64 rootfs**，双 Linux 容器全量离线可用。
              - SHA-256: \`$PROOT_SHA\`
 
+          ### 二次修改优化亮点
+
+          - **离线打包 Appine Debian 13 运行环境**：APK 直接携带 \`libappine_run.so\` 与 SHA-256 校验的 Debian 13 rootfs，解决软件内无法在线拉取/安装环境的问题。
+          - **预见式返回手势独立开关**：支持在「设置 › 通用」或「设置 › 外观 › 视觉与性能」中自由开关跟手返回预览与传统返回过渡。
+          - **侧边栏实时高斯模糊**：左侧会话抽屉与右侧快捷面板在滑出与拖拽过程中实时渲染高斯模糊背景，收起时自动卸载省电。
+          - **HyperOS 4 / 骁龙 8 Elite 专项优化**：MIUIX 风格顶部/底部渐进模糊着色器、120Hz LTPO 智能高刷与 30 秒滞回温控降载、HyperOS 4 超级岛 / Android 16 Live Updates 授权审批与快速回复、长 Markdown 分块缓存、Edge-to-Edge 透明状态栏与 WakeLock/WifiLock 空闲自动释放。
           EOF
-
-          if [ -n "${NOTES_FILE:-}" ] && [ -f "$NOTES_FILE" ]; then
-            cat "$NOTES_FILE" >> release-notes.md
-          else
-            cat <<'EOF' >> release-notes.md
-          ### 🚀 主要更新（自 v1.0.0 以来 · 25 次提交）
-
-          #### 1. 全新默认本机引擎：Appine Linux（Debian 13）+ 三态引擎切换
-          - 内置无头用户态 Linux 内核引擎 `libappine_run.so`（免 Root、零 `ptrace` 开销、真 PTY 交互与隔离 `TMPDIR`），默认使用 **Appine Debian 13 (`trixie`)**，支持在 **Appine Debian 13 / 原生 Android Bionic / PRoot Ubuntu 24.04** 三态间一键切换，共享宿主机 `$HOME` 与登录态。
-          - 切换运行引擎时自动同步全局 `GEMINI.md` 环境上下文，避免模型误判当前系统环境。
-
-          #### 2. 官方 Antigravity 插件商店（136 款插件）与完整认证闭环
-          - 接入官方 Google Antigravity 插件商店（实时同步 + 离线全量 136 款 Google & Partner 插件 + 136 套 96×96 官方品牌 WebP 图标），新增桌面端同款详情页（截图画廊、完整 README、`Shields.io` 原生徽章、示例提示词一键填槽与多标签组件面板）及「更多插件」入口。
-          - **原生 MCP OAuth 2.1**：支持自动发现、PKCE、DCR、回环回调与手动粘贴回退，一键完成 Cloudflare、Linear、Figma、Notion 等远程 MCP 授权。
-          - **原生 Google Workspace CLI OAuth 2.0**：支持 `gdrive` / `gmail` / `gdocs` / `gsheets` / `gslides` / `gcalendar`，纯 Dart 预下载二进制（零 `curl` 依赖）、统一 `.gemini/antigravity-cli` 数据目录、安全透传 `--client-id` / `--scopes`，并提供 `agy /plugin` 托管授权管理入口。
-          - **内置官方兼容 GitHub 插件**：当 `agy` CLI 公共源缺少 `github` 时自动部署内置兼容版（直连 GitHub 官方远程 MCP `https://api.githubcopilot.com/mcp/` + `gh` CLI 启动器），保存 PAT 后同时激活远程 MCP 与本地 `gh` / `git` 认证。
-          - **系统级 MCP 自动桥接 + 插件运行库 + 实时预检 + 聊天内 `<plugin-card>` 卡片**：自动桥接就绪的插件 MCP 服务；支持 Appine / PRoot 一键安装插件运行库（`curl` / `git` / `jq` / `python3` / `node` / `gh`）；详情页提供实时预检体检卡；聊天流原生渲染 `<plugin-card>` 毛玻璃授权卡片。
-
-          #### 3. SAF Host-FUSE 直挂与系统文件选择器（DocumentsProvider）
-          - 无需全盘存储权限，通过 Android SAF 授权外部文件夹后以 Host-FUSE 直接挂载至 Appine 容器 `/mnt/saf/...`。
-          - 新增 `AgyDocumentsProvider`，在系统「文件」App 及第三方编辑器中可直接浏览和编辑 AGY Go 工作区与容器文件。
-
-          #### 4. 全套生产力升级、多标签终端与视觉打磨
-          - 新增一键文件交付卡片（`phone_deliver_file`）、纯 Dart CSV/ZIP 富预览、7 种 `CustomPainter` 交互式可视化卡片（`agy-card`，支持 3x PNG 导出）、本地定时任务（`AlarmManager` + `agy -p`）、52 周「来过的日子」活跃热力图、子代理血缘并发面板与轨迹直达。
-          - 多标签 `xterm` 终端（最多 8 标签并发、粘性 `Ctrl`/`Alt`），修复 Android 软键盘回车/退格失效与二次点击无法唤起输入法的问题。
-          - 支持中英双语切换、平板横屏可折叠分屏（`>= 840dp`）、壁纸动态取色、精简模式，升级为 **6 套 Metrolist 风格高对比前背景配对自适应桌面图标**，并统一 32dp 对话内联状态胶囊。
-
-          #### 5. Android 12–16 防冻结保活 v2 & 纯 Shizuku 虚拟屏修复
-          - `AgyService` 新增三级前台服务回退、原生 ACP 流量滚动 WakeLock 心跳、可选常驻 WakeLock 与无焦点静音防冻结锚点、实时 FGS/WakeLock 遥测以及免 Root `/proc` 进程树回收器 `ProcessReaper`。
-          - Shizuku 保活 v2 完整覆盖待机/休眠/幽灵进程豁免并在断线重连后自动续期；纯 Shizuku 虚拟屏改用进程内 `UiAutomation.getWindowsOnAllDisplays()` + WebView 懒加载唤醒重试，并新增分应用 `SafetyGate` 规则与脚本录制回放。
-
-          完整更新日志请查看 [CHANGELOG.md](https://github.com/Kailian5922/agy-go/blob/main/CHANGELOG.md)。
-          EOF
-          fi
 
           # Upload PRoot APK first and standard APK second so both legacy 0.2.0
           # and 1.0.0+ in-app updaters select the standard arm64 APK.

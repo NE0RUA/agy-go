@@ -552,21 +552,10 @@ Run deployment steps.
       );
       await drainAsync();
 
-      // Default tab is the official Marketplace with both Featured and More Plugins visible.
+      // Default tab is the official Marketplace with featured plugins and real brand icons visible.
       expect(find.text('Plugins 插件管理'), findsWidgets);
       expect(find.byKey(const ValueKey('marketplace-plugin-flutter')), findsOneWidget);
       expect(find.byKey(const ValueKey('marketplace-plugin-firebase')), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('marketplace-more-plugins-card')),
-        findsOneWidget,
-      );
-      expect(find.byKey(const ValueKey('marketplace-plugin-looker')), findsOneWidget);
-      expect(find.byKey(const ValueKey('marketplace-plugin-n8n-skills')), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('marketplace-plugin-descrybe-legal-engine')),
-        findsOneWidget,
-      );
-      expect(find.byKey(const ValueKey('marketplace-plugin-meshy')), findsOneWidget);
       expect(find.byType(PluginBrandIcon), findsWidgets);
       expect(find.byKey(const ValueKey('plugin-brand-icon-flutter')), findsOneWidget);
       expect(

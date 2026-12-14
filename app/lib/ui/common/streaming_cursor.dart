@@ -38,7 +38,9 @@ class _StreamingCursorState extends State<StreamingCursor> with SingleTickerProv
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (AppMotion.reduced(context)) {
+    final active =
+        !AppMotion.reduced(context) && TickerMode.valuesOf(context).enabled;
+    if (!active) {
       _controller
         ..stop()
         ..value = 0;

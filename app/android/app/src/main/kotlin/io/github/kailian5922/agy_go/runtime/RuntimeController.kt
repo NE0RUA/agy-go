@@ -111,23 +111,11 @@ class RuntimeController private constructor(private val context: Context) {
         remoteControlDeviceName = AgyRemoteControlProcess.readRemoteControlHostname(installer.homeDir)
         val granted = PhoneStorage.isGranted(context)
         PhoneStorage.syncShortcuts(installer.homeDir, installer.prootRootfsDir, phoneStorageEnabled && granted)
-        val initialBackend = activeBackendLocked()
-        val initialStorageOn = phoneStorageEnabled
-        val initialPhoneCtrl = phoneControlEnabled
-        worker.execute {
-            GuestWorkspaceSetup.syncCliPluginBinaries(installer.homeDir)
-            GuestWorkspaceSetup.writeInstructions(
-                homeDir = installer.homeDir,
-                workspaceDir = installer.workspaceDir,
-                backend = initialBackend,
-                phoneStorageMounted = initialStorageOn && PhoneStorage.isGranted(context),
-                phoneControlEnabled = initialPhoneCtrl,
-                safMounts = safMountStore.listMounts(),
-            )
-            if (installer.isAppineSupportedOnDevice() || safMountStore.listMounts().isNotEmpty()) {
+        if (installer.isAppineSupportedOnDevice() || safMountStore.listMounts().isNotEmpty()) {
+            worker.execute {
                 ensureSafBridgeReady()
+                emitStatus()
             }
-            emitStatus()
         }
     }
 
@@ -346,21 +334,6 @@ class RuntimeController private constructor(private val context: Context) {
         val effectiveBackend: RuntimeBackend
         synchronized(lock) {
             if (preferredBackend == backend) {
-                val curBackend = activeBackendLocked()
-                val curStorageOn = phoneStorageEnabled
-                val curPhoneCtrl = phoneControlEnabled
-                worker.execute {
-                    GuestWorkspaceSetup.syncCliPluginBinaries(installer.homeDir)
-                    GuestWorkspaceSetup.writeInstructions(
-                        homeDir = installer.homeDir,
-                        workspaceDir = installer.workspaceDir,
-                        backend = curBackend,
-                        phoneStorageMounted = curStorageOn && PhoneStorage.isGranted(context),
-                        phoneControlEnabled = curPhoneCtrl,
-                        safMounts = safMountStore.listMounts(),
-                    )
-                    emitStatus()
-                }
                 emitStatus()
                 return
             }
@@ -395,7 +368,6 @@ class RuntimeController private constructor(private val context: Context) {
             if (effectiveBackend == RuntimeBackend.APPINE) {
                 ensureSafBridgeReady()
             }
-            GuestWorkspaceSetup.syncCliPluginBinaries(installer.homeDir)
             val mounted = storageOn && PhoneStorage.isGranted(context)
             GuestWorkspaceSetup.writeInstructions(
                 homeDir = installer.homeDir,
@@ -513,28 +485,12 @@ class RuntimeController private constructor(private val context: Context) {
                     },
                     backend = targetBackend,
                 )
-                val storageOn: Boolean
-                val phoneCtrl: Boolean
                 synchronized(lock) {
                     executionMode = targetBackend.wireValue
                     installedVersion = info.version
                     phase = "installed"
                     lastError = null
-                    storageOn = phoneStorageEnabled
-                    phoneCtrl = phoneControlEnabled
                 }
-                if (targetBackend == RuntimeBackend.APPINE) {
-                    ensureSafBridgeReady()
-                }
-                GuestWorkspaceSetup.syncCliPluginBinaries(installer.homeDir)
-                GuestWorkspaceSetup.writeInstructions(
-                    homeDir = installer.homeDir,
-                    workspaceDir = installer.workspaceDir,
-                    backend = targetBackend,
-                    phoneStorageMounted = storageOn && PhoneStorage.isGranted(context),
-                    phoneControlEnabled = phoneCtrl,
-                    safMounts = safMountStore.listMounts(),
-                )
             } catch (e: Throwable) {
                 val msg = e.message ?: e.javaClass.simpleName
                 appendLog("[installer] failed: $msg", "error")
@@ -1506,15 +1462,7 @@ class RuntimeController private constructor(private val context: Context) {
                     )
                 }
                 val pluginArgs = listOf("plugin") + mappedArgs
-                val guestEnv = buildList {
-                    add("NO_BROWSER=1")
-                    add("NO_COLOR=1")
-                    add("CLICOLOR=0")
-                    add("TMPDIR=/root/.cache/tmp")
-                    for ((k, v) in AgyAuthHelper.environmentOverrides(currentAuth)) {
-                        add("$k=$v")
-                    }
-                }
+                val guestEnv = listOf("NO_BROWSER=1", "NO_COLOR=1", "CLICOLOR=0")
                 val safBridge = if (activeBackend == RuntimeBackend.APPINE) ensureSafBridgeReady() else null
                 val cmd = when (activeBackend) {
                     RuntimeBackend.APPINE -> AgyProcess.buildAppineCommand(
@@ -1539,7 +1487,7 @@ class RuntimeController private constructor(private val context: Context) {
                     env["HOME"] = installer.homeDir.absolutePath
                     env["USER"] = "agy"
                     env["SHELL"] = if (activeBackend.isLinuxContainer) "/bin/sh" else "/system/bin/sh"
-                    env["TMPDIR"] = File(installer.homeDir, ".cache/tmp").apply { mkdirs() }.absolutePath
+                    env["TMPDIR"] = File(context.cacheDir, "tmp").apply { mkdirs() }.absolutePath
                     env["XDG_CONFIG_HOME"] = File(installer.homeDir, ".config").absolutePath
                     env["XDG_CACHE_HOME"] = File(installer.homeDir, ".cache").absolutePath
                     env["XDG_DATA_HOME"] = File(installer.homeDir, ".local/share").absolutePath
@@ -1547,9 +1495,6 @@ class RuntimeController private constructor(private val context: Context) {
                     env["NO_BROWSER"] = "1"
                     env["NO_COLOR"] = "1"
                     env["CLICOLOR"] = "0"
-                    val loopbackBypass = AgyProcess.mergeNoProxy(env["NO_PROXY"] ?: env["no_proxy"])
-                    env["NO_PROXY"] = loopbackBypass
-                    env["no_proxy"] = loopbackBypass
                     val currentPath = env["PATH"] ?: "/system/bin:/system/xbin"
                     env["PATH"] = "${installer.binDir.absolutePath}:$currentPath"
                     if (activeBackend == RuntimeBackend.APPINE && safBridge != null) {

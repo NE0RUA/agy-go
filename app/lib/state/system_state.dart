@@ -38,8 +38,8 @@ class DeviceSystemInfo {
     this.model = '',
     this.sdkInt = 0,
     this.ignoringBatteryOptimizations = false,
-    this.versionName = '2.0.0',
-    this.versionCode = 3,
+    this.versionName = '1.0.0',
+    this.versionCode = 2,
     this.foregroundServiceActive = false,
     this.wakeLockHeld = false,
     this.wifiLockHeld = false,
@@ -55,8 +55,8 @@ class DeviceSystemInfo {
         sdkInt: (raw['sdkInt'] as num?)?.toInt() ?? 0,
         ignoringBatteryOptimizations:
             raw['ignoringBatteryOptimizations'] == true,
-        versionName: raw['versionName'] as String? ?? '2.0.0',
-        versionCode: (raw['versionCode'] as num?)?.toInt() ?? 3,
+        versionName: raw['versionName'] as String? ?? '1.0.0',
+        versionCode: (raw['versionCode'] as num?)?.toInt() ?? 2,
         foregroundServiceActive: raw['foregroundServiceActive'] == true,
         wakeLockHeld: raw['wakeLockHeld'] == true,
         wifiLockHeld: raw['wifiLockHeld'] == true,
@@ -198,7 +198,7 @@ class SystemToolsState {
 class SystemToolsController extends Notifier<SystemToolsState> {
   static const _channel = MethodChannel('agy/system');
   static const _latestReleaseApi =
-      'https://api.github.com/repos/Kailian5922/agy-go/releases/latest';
+      'https://api.github.com/repos/NE0RUA/agy-go/releases/latest';
 
   @override
   SystemToolsState build() {

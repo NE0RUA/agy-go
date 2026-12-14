@@ -6,23 +6,27 @@ import android.app.Notification
 import android.content.Context
 import android.graphics.drawable.Icon
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Xiaomi HyperOS Focus Notification / 超级岛 (`miui.focus.param` + `miui.focus.pics`).
+ * Xiaomi HyperOS Focus Notification / 超级岛 (`miui.focus.param` + `miui.focus.pics` + `miui.focus.actions`).
  *
  * Attached only when HyperOS SystemUI explicitly permits focus notifications for this package
- * (`canShowFocus`). On HyperOS 3.1+, standard Android 16 Live Updates ([LiveActivity]) are also
+ * (`canShowFocus`). On HyperOS 3.1+/4, standard Android 16 Live Updates ([LiveActivity]) are also
  * promoted directly into the island even without store allowlisting.
  */
 object XiaomiFocus {
     const val EXTRA_PARAM = "miui.focus.param"
     const val EXTRA_PICS = "miui.focus.pics"
+    const val EXTRA_ACTIONS = "miui.focus.actions"
     const val PIC_ICON = "miui.focus.pic_icon"
+    const val ACTION_ALLOW_KEY = "miui.focus.action_allow"
+    const val ACTION_DENY_KEY = "miui.focus.action_deny"
+    const val ACTION_STOP_KEY = "miui.focus.action_stop"
 
     private const val PROTOCOL_SETTING = "notification_focus_protocol"
     private const val PROVIDER = "content://miui.statusbar.notification.public"
@@ -37,7 +41,7 @@ object XiaomiFocus {
     @Volatile private var checked: Pair<Long, Boolean>? = null
 
     fun isXiaomiDevice(): Boolean {
-        val m = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
+        val m = "${android.os.Build.MANUFACTURER} ${android.os.Build.BRAND}".lowercase()
         return m.contains("xiaomi") || m.contains("redmi") || m.contains("poco")
     }
 
@@ -50,16 +54,22 @@ object XiaomiFocus {
     fun param(c: LiveContent): String {
         val word = safeTake(c.chip ?: c.title, ISLAND_CHARS)
         var title = c.title
-        var text = c.text
+        var text = (c.detailText?.takeIf { it.isNotEmpty() } ?: c.text)
+        var includeButtons = c.kind == LiveContent.Kind.WAITING ||
+            (c.kind == LiveContent.Kind.RUNNING && c.canStop)
         while (true) {
-            val json = templateJson(c, word, title, text).toString()
-            if (json.toByteArray(Charsets.UTF_8).size <= PARAM_MAX_BYTES || (title.length <= 8 && text.isEmpty())) {
+            val json = templateJson(c, word, title, text, includeButtons).toString()
+            if (json.toByteArray(Charsets.UTF_8).size <= PARAM_MAX_BYTES) {
                 return json
             }
             if (text.isNotEmpty()) {
-                text = safeTake(text, text.length / 2)
-            } else {
+                text = if (text.length <= 12) "" else safeTake(text, text.length / 2)
+            } else if (title.length > 8) {
                 title = safeTake(title, title.length / 2)
+            } else if (includeButtons) {
+                includeButtons = false
+            } else {
+                return json
             }
         }
     }
@@ -74,7 +84,13 @@ object XiaomiFocus {
         return value.substring(0, end)
     }
 
-    private fun templateJson(c: LiveContent, word: String, title: String, text: String): JSONObject {
+    private fun templateJson(
+        c: LiveContent,
+        word: String,
+        title: String,
+        text: String,
+        includeButtons: Boolean,
+    ): JSONObject {
         val pic = JSONObject()
             .put("type", 1)
             .put("pic", PIC_ICON)
@@ -84,8 +100,10 @@ object XiaomiFocus {
             .put("picInfo", pic)
             .put("textInfo", JSONObject().put("title", word))
 
+        val isWaiting = c.kind == LiveContent.Kind.WAITING
         val paramIsland = JSONObject()
-            .put("islandProperty", 1)
+            .put("islandProperty", 2)
+            .put("islandFirstFloat", isWaiting)
             .put("bigIslandArea", JSONObject().put("imageTextInfoLeft", imageTextLeft))
             .put("smallIslandArea", JSONObject().put("picInfo", pic))
 
@@ -98,24 +116,63 @@ object XiaomiFocus {
             .put("protocol", 1)
             .put("business", "agy_live_${c.kind.wire}")
             .put("updatable", true)
-            .put("enableFloat", false)
+            .put("enableFloat", isWaiting)
             .put("ticker", "$word · $title")
             .put("aodTitle", word)
             .put("param_island", paramIsland)
             .put("baseInfo", baseInfo)
 
+        if (includeButtons) {
+            val buttons = JSONArray()
+            if (isWaiting) {
+                buttons.put(
+                    JSONObject()
+                        .put("type", 0)
+                        .put("actionTitle", "允许一次")
+                        .put("action", ACTION_ALLOW_KEY),
+                )
+                buttons.put(
+                    JSONObject()
+                        .put("type", 0)
+                        .put("actionTitle", "拒绝")
+                        .put("action", ACTION_DENY_KEY),
+                )
+            } else if (c.kind == LiveContent.Kind.RUNNING && c.canStop) {
+                buttons.put(
+                    JSONObject()
+                        .put("type", 0)
+                        .put("actionTitle", "停止")
+                        .put("action", ACTION_STOP_KEY),
+                )
+            }
+            if (buttons.length() > 0) {
+                paramV2.put("textButton", buttons)
+            }
+        }
+
         return JSONObject().put("param_v2", paramV2)
     }
 
     /** Attaches HyperOS Focus extras to [builder] when SystemUI allows it. Call off main thread. */
-    fun apply(context: Context, builder: Notification.Builder, c: LiveContent, picture: Icon) {
+    fun apply(
+        context: Context,
+        builder: Notification.Builder,
+        c: LiveContent,
+        picture: Icon,
+        actions: Map<String, Notification.Action> = emptyMap(),
+    ) {
         if (!allowed(context)) return
-        builder.addExtras(
-            Bundle().apply {
-                putString(EXTRA_PARAM, param(c))
-                putBundle(EXTRA_PICS, Bundle().apply { putParcelable(PIC_ICON, picture) })
-            },
-        )
+        val focusBundle = Bundle().apply {
+            putString(EXTRA_PARAM, param(c))
+            putBundle(EXTRA_PICS, Bundle().apply { putParcelable(PIC_ICON, picture) })
+            if (actions.isNotEmpty()) {
+                val actionsBundle = Bundle().apply {
+                    actions.forEach { (key, act) -> putParcelable(key, act) }
+                }
+                putBundle(EXTRA_ACTIONS, actionsBundle)
+            }
+        }
+        builder.addExtras(focusBundle)
     }
 
     /** Whether HyperOS SystemUI accepts focus notifications from this package (60s cached). */

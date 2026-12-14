@@ -7,6 +7,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
@@ -14,8 +15,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import io.flutter.plugin.common.EventChannel
 import io.github.kailian5922.agy_go.MainActivity
 import io.github.kailian5922.agy_go.R
 
@@ -47,10 +50,19 @@ object LiveActivity {
     private const val REFRESH_MS = 4 * 60_000L
     private const val TIMEOUT_MS = 10 * 60_000L
     private const val ENDING_TIMEOUT_MS = 15_000L
+    private const val REQ_APPROVE = 3084
+    private const val REQ_DENY = 3085
+    private const val REQ_STOP = 3086
+    private const val REQ_REPLY = 3087
+    private const val MAX_PENDING_ACTIONS = 16
 
     private val handler: Handler by lazy {
         Handler(HandlerThread("agy-live").apply { start() }.looper)
     }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val actionLock = Any()
+    private val pendingActions = ArrayDeque<Map<String, Any?>>()
+    private var actionSink: EventChannel.EventSink? = null
 
     @Volatile private var app: Context? = null
     @Volatile private var current: LiveContent? = null
@@ -58,6 +70,7 @@ object LiveActivity {
 
     // Accessed on live handler thread only.
     private var shown: LiveContent? = null
+    private var lastAlertSignature: String? = null
     /** True at startup so any stale capsule left by an earlier process is cancelled cleanly. */
     private var posted = true
     private var postedAt = 0L
@@ -102,6 +115,77 @@ object LiveActivity {
         }
     }
 
+    fun setActionSink(sink: EventChannel.EventSink?) {
+        val buffered: List<Map<String, Any?>>
+        synchronized(actionLock) {
+            actionSink = sink
+            if (sink == null || pendingActions.isEmpty()) return
+            buffered = pendingActions.toList()
+            pendingActions.clear()
+        }
+        mainHandler.post {
+            val active = synchronized(actionLock) { actionSink } ?: return@post
+            for (item in buffered) {
+                runCatching { active.success(item) }
+            }
+        }
+    }
+
+    fun dispatchAction(payload: Map<String, Any?>) {
+        val sinkSnapshot: EventChannel.EventSink?
+        synchronized(actionLock) {
+            sinkSnapshot = actionSink
+            if (sinkSnapshot == null) {
+                while (pendingActions.size >= MAX_PENDING_ACTIONS) {
+                    pendingActions.removeFirst()
+                }
+                pendingActions.addLast(payload)
+                return
+            }
+        }
+        mainHandler.post {
+            val active = synchronized(actionLock) { actionSink }
+            if (active != null) {
+                runCatching { active.success(payload) }
+            } else {
+                synchronized(actionLock) {
+                    if (pendingActions.size < MAX_PENDING_ACTIONS) {
+                        pendingActions.addLast(payload)
+                    }
+                }
+            }
+        }
+    }
+
+    fun postActionReceipt(
+        context: Context,
+        title: String,
+        text: String,
+        chip: String,
+        kind: LiveContent.Kind,
+        timeoutMs: Long = 5_000L,
+    ) {
+        val ctx = attach(context)
+        val receipt = LiveContent(
+            kind = kind,
+            title = title,
+            text = text,
+            chip = chip,
+            publicText = "AGY Go $chip",
+            timeoutMs = timeoutMs,
+        )
+        handler.post {
+            handler.removeCallbacks(repost)
+            runCatching {
+                post(ctx, receipt)
+                posted = true
+                shown = receipt
+                lastAlertSignature = null
+                postedAt = SystemClock.elapsedRealtime()
+            }
+        }
+    }
+
     /**
      * Posts a 10-second live capsule preview immediately so the user can verify status-bar
      * capsule / island rendering from Settings. Call off the main thread.
@@ -121,12 +205,63 @@ object LiveActivity {
             sinceMs = System.currentTimeMillis(),
             accentColor = accentColor,
             timeoutMs = 10_000L,
+            canStop = true,
+            canReply = true,
+            replyHint = "输入指令快速测试回复…",
         )
         val latch = java.util.concurrent.CountDownLatch(1)
         val result = java.util.concurrent.atomic.AtomicBoolean(false)
         handler.post {
             try {
                 handler.removeCallbacks(repost)
+                post(ctx, preview)
+                posted = true
+                shown = preview
+                lastAlertSignature = null
+                postedAt = SystemClock.elapsedRealtime()
+                result.set(true)
+            } catch (_: Throwable) {
+                result.set(false)
+            } finally {
+                latch.countDown()
+            }
+        }
+        latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+        return result.get()
+    }
+
+    /**
+     * Posts a 30-second interactive authorization card (`Kind.WAITING`) so the user can test
+     * expanding HyperOS Super Island / Live Updates to inspect authorization details, tap
+     * 「允许一次 / 拒绝」, or send a direct inline [RemoteInput] quick reply. Call off main thread.
+     */
+    fun postApprovalPreview(context: Context, accentColor: Int?): Boolean {
+        val ctx = attach(context)
+        XiaomiFocus.invalidateCache()
+        val enabledNotifs = runCatching { nm(ctx).areNotificationsEnabled() }.getOrDefault(false)
+        if (!enabledNotifs && !canPromote(ctx) && !XiaomiFocus.allowed(ctx)) {
+            return false
+        }
+        val preview = LiveContent(
+            kind = LiveContent.Kind.WAITING,
+            title = "等待授权确认（测试）",
+            text = "执行命令 · git status && ls -la",
+            chip = "待授权",
+            publicText = "AGY Go 等待你确认授权",
+            accentColor = accentColor,
+            timeoutMs = 30_000L,
+            detailText = "工具请求：run_command\n命令：git status && ls -la\n工作区：/root/workspace/agy-go-opt\n\n可直接在超级岛 / 通知卡片点击「允许一次」或「拒绝」，或通过「回复」发送补充指令。",
+            approvalKind = "preview_approval",
+            requestId = "preview-1",
+            canReply = true,
+            replyHint = "输入测试回复或追加说明…",
+        )
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val result = java.util.concurrent.atomic.AtomicBoolean(false)
+        handler.post {
+            try {
+                handler.removeCallbacks(repost)
+                lastAlertSignature = null
                 post(ctx, preview)
                 posted = true
                 shown = preview
@@ -215,6 +350,7 @@ object LiveActivity {
             }
             posted = false
             shown = null
+            lastAlertSignature = null
             return
         }
         if (content == shown) return
@@ -234,13 +370,23 @@ object LiveActivity {
         val color = c.accentColor ?: DEFAULT_ACCENT
         val timeout = c.timeoutMs ?: if (c.ending) ENDING_TIMEOUT_MS else TIMEOUT_MS
 
+        val waitingSignature = if (c.kind == LiveContent.Kind.WAITING) {
+            "${c.approvalKind.orEmpty()}|${c.requestId.orEmpty()}|${c.text}"
+        } else {
+            null
+        }
+        val isNewWaiting = waitingSignature != null && waitingSignature != lastAlertSignature
+        lastAlertSignature = waitingSignature
+
+        val expandedBody = c.detailText?.takeIf { it.isNotEmpty() } ?: c.text
+
         val builder = Notification.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_agy)
             .setColor(color)
             .setContentTitle(c.title)
             .setContentText(c.text.ifEmpty { null })
             .setOngoing(true)
-            .setOnlyAlertOnce(true)
+            .setOnlyAlertOnce(!isNewWaiting)
             .setCategory(if (c.busy) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_STATUS)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion(ctx, c, color))
@@ -264,19 +410,114 @@ object LiveActivity {
                         )
                         .setProgressIndeterminate(true)
                 } else {
-                    Notification.BigTextStyle().bigText(c.text)
+                    Notification.BigTextStyle().bigText(expandedBody)
                 },
             )
             c.chipWords?.let(builder::setShortCriticalText)
         } else if (c.busy) {
             builder.setProgress(0, 0, true)
         } else {
-            builder.setStyle(Notification.BigTextStyle().bigText(c.text))
+            builder.setStyle(Notification.BigTextStyle().bigText(expandedBody))
+        }
+
+        val focusActions = LinkedHashMap<String, Notification.Action>()
+        if (c.kind == LiveContent.Kind.WAITING) {
+            val allowAction = buildAction(
+                ctx = ctx,
+                c = c,
+                actionName = LiveActionReceiver.ACTION_APPROVE,
+                requestCode = REQ_APPROVE,
+                label = "允许一次",
+                requireAuth = true,
+            )
+            val denyAction = buildAction(
+                ctx = ctx,
+                c = c,
+                actionName = LiveActionReceiver.ACTION_DENY,
+                requestCode = REQ_DENY,
+                label = "拒绝",
+                requireAuth = true,
+            )
+            builder.addAction(allowAction)
+            builder.addAction(denyAction)
+            focusActions[XiaomiFocus.ACTION_ALLOW_KEY] = allowAction
+            focusActions[XiaomiFocus.ACTION_DENY_KEY] = denyAction
+            if (c.canReply) {
+                builder.addAction(buildReplyAction(ctx, c))
+            }
+        } else if (c.kind == LiveContent.Kind.RUNNING) {
+            if (c.canStop) {
+                val stopAction = buildAction(
+                    ctx = ctx,
+                    c = c,
+                    actionName = LiveActionReceiver.ACTION_STOP,
+                    requestCode = REQ_STOP,
+                    label = "停止",
+                    requireAuth = false,
+                )
+                builder.addAction(stopAction)
+                focusActions[XiaomiFocus.ACTION_STOP_KEY] = stopAction
+            }
+            if (c.canReply) {
+                builder.addAction(buildReplyAction(ctx, c))
+            }
         }
 
         val icon = Icon.createWithResource(ctx, R.mipmap.ic_launcher)
-        XiaomiFocus.apply(ctx, builder, c, icon)
+        XiaomiFocus.apply(ctx, builder, c, icon, focusActions)
         nm.notify(ID, builder.build())
+    }
+
+    private fun actionIntent(ctx: Context, c: LiveContent, actionName: String): Intent =
+        Intent(ctx, LiveActionReceiver::class.java).apply {
+            action = actionName
+            putExtra(LiveActionReceiver.EXTRA_APPROVAL_KIND, c.approvalKind)
+            putExtra(LiveActionReceiver.EXTRA_REQUEST_ID, c.requestId)
+            putExtra(LiveActionReceiver.EXTRA_SESSION_ID, c.sessionId)
+            putExtra(LiveActionReceiver.EXTRA_ALLOW_OPTION_ID, c.allowOptionId)
+            putExtra(LiveActionReceiver.EXTRA_DENY_OPTION_ID, c.denyOptionId)
+        }
+
+    private fun buildAction(
+        ctx: Context,
+        c: LiveContent,
+        actionName: String,
+        requestCode: Int,
+        label: String,
+        requireAuth: Boolean,
+    ): Notification.Action {
+        val pi = PendingIntent.getBroadcast(
+            ctx,
+            requestCode,
+            actionIntent(ctx, c, actionName),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val ab = Notification.Action.Builder(null, label, pi)
+        if (requireAuth && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ab.setAuthenticationRequired(true)
+        }
+        return ab.build()
+    }
+
+    private fun buildReplyAction(ctx: Context, c: LiveContent): Notification.Action {
+        val mutableFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_MUTABLE
+        } else {
+            0
+        }
+        val pi = PendingIntent.getBroadcast(
+            ctx,
+            REQ_REPLY,
+            actionIntent(ctx, c, LiveActionReceiver.ACTION_REPLY),
+            mutableFlag or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val remoteInput = RemoteInput.Builder(LiveActionReceiver.KEY_REPLY_TEXT)
+            .setLabel(c.replyHint ?: "输入回复或补充指示…")
+            .build()
+        return Notification.Action.Builder(null, "回复", pi)
+            .addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(false)
+            .build()
     }
 
     /** Lock-screen public fallback when sensitive content is hidden. */

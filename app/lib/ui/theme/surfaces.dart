@@ -148,7 +148,7 @@ class DshSurfaces extends ThemeExtension<DshSurfaces> {
     required this.card,
     required this.pill,
     this.accent = AppAccent.mist,
-    this.glassStyle = GlassMaterialStyle.liquid,
+    this.glassStyle = GlassMaterialStyle.frosted,
     this.glassTransparency = 1.0,
     this.liquidDispersion = false,
     this.liquidIntensity = 0.7,
@@ -218,7 +218,7 @@ class DshSurfaces extends ThemeExtension<DshSurfaces> {
   }) {
     final style =
         glassStyle ??
-        (blurEnabled ? GlassMaterialStyle.liquid : GlassMaterialStyle.solid);
+        (blurEnabled ? GlassMaterialStyle.frosted : GlassMaterialStyle.solid);
     final liquid = style == GlassMaterialStyle.liquid;
     final t = glassTransparency.clamp(0.0, 1.0);
     final n = NeutralTones.forAccent(accent);
@@ -418,7 +418,7 @@ class DshSurfaces extends ThemeExtension<DshSurfaces> {
   }) {
     final style =
         glassStyle ??
-        (blurEnabled ? GlassMaterialStyle.liquid : GlassMaterialStyle.solid);
+        (blurEnabled ? GlassMaterialStyle.frosted : GlassMaterialStyle.solid);
     final liquid = style == GlassMaterialStyle.liquid;
     final t = glassTransparency.clamp(0.0, 1.0);
     final n = NeutralTones.forAccent(accent);
@@ -632,7 +632,7 @@ class DshSurfaces extends ThemeExtension<DshSurfaces> {
             ? this.glassStyle
             : (blurEnabled
                   ? (this.glassStyle == GlassMaterialStyle.solid
-                        ? GlassMaterialStyle.liquid
+                        ? GlassMaterialStyle.frosted
                         : this.glassStyle)
                   : GlassMaterialStyle.solid));
     return DshSurfaces(

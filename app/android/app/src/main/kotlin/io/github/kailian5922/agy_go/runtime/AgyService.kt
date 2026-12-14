@@ -13,7 +13,9 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import io.github.kailian5922.agy_go.MainActivity
@@ -298,11 +300,30 @@ class AgyService : Service() {
         private const val PHONE_ACTIVE_TEXT = "手机操控 / 虚拟屏后台运行中…"
         private const val REMOTE_CONTROL_ACTIVE_TEXT = "官方网页版远程隧道运行中…"
         private const val SILENT_AUDIO_TEXT = "强力防冻结保活运行中…"
-        private const val WAKE_LOCK_TIMEOUT_MS = 45L * 60L * 1000L
-        private const val NATIVE_TRAFFIC_WINDOW_MS = 90L * 1000L
+        private const val WAKE_LOCK_TIMEOUT_MS = 15L * 60L * 1000L
+        private const val NATIVE_TRAFFIC_WINDOW_MS = 60L * 1000L
         private const val NATIVE_TRAFFIC_THROTTLE_MS = 15L * 1000L
 
+        private val mainHandler = Handler(Looper.getMainLooper())
         private val lockGuard = Any()
+        @Volatile private var lastAppContext: Context? = null
+        private val releaseIdleTrafficRunnable = Runnable {
+            val appCtx = lastAppContext ?: return@Runnable
+            val shouldKeepService: Boolean
+            synchronized(lockGuard) {
+                if (isNativeTrafficFreshLocked()) {
+                    val remaining = (nativeTrafficUntilMs - SystemClock.elapsedRealtime()).coerceAtLeast(1_000L)
+                    scheduleIdleReleaseLocked(remaining + 250L)
+                    return@Runnable
+                }
+                nativeTrafficUntilMs = 0L
+                shouldKeepService = runtimeRunning || shouldHoldLocksLocked()
+                syncLocksAndSilentAudioLocked(appCtx)
+            }
+            if (!shouldKeepService) {
+                stopServiceSafely(appCtx)
+            }
+        }
         @Volatile private var runtimeRunning: Boolean = false
         @Volatile private var turnActive: Boolean = false
         @Volatile private var phoneControlActive: Boolean = false
@@ -337,6 +358,7 @@ class AgyService : Service() {
             val notifText: String? = synchronized(lockGuard) {
                 runtimeRunning = false
                 nativeTrafficUntilMs = 0L
+                mainHandler.removeCallbacks(releaseIdleTrafficRunnable)
                 syncLocksAndSilentAudioLocked(appCtx)
                 if (shouldHoldLocksLocked()) currentNotificationTextLocked() else null
             }
@@ -389,10 +411,12 @@ class AgyService : Service() {
             val notifText: String
             synchronized(lockGuard) {
                 if (!runtimeRunning) return
+                lastAppContext = appCtx
                 lastNativeTrafficTouchMs = now
                 nativeTrafficUntilMs = now + NATIVE_TRAFFIC_WINDOW_MS
                 val hadSilent = silentAudioTrack != null
                 syncLocksAndSilentAudioLocked(appCtx)
+                scheduleIdleReleaseLocked(NATIVE_TRAFFIC_WINDOW_MS + 500L)
                 val nowSilent = silentAudioTrack != null
                 shouldPromote = !isInForeground || (nowSilent && !hadSilent)
                 notifText = currentNotificationTextLocked()
@@ -400,6 +424,11 @@ class AgyService : Service() {
             if (shouldPromote) {
                 launchOrUpdateService(appCtx, notifText)
             }
+        }
+
+        private fun scheduleIdleReleaseLocked(delayMs: Long) {
+            mainHandler.removeCallbacks(releaseIdleTrafficRunnable)
+            mainHandler.postDelayed(releaseIdleTrafficRunnable, delayMs)
         }
 
         /**
@@ -483,10 +512,14 @@ class AgyService : Service() {
             val textChanged: Boolean
             val silentChanged: Boolean
             synchronized(lockGuard) {
+                lastAppContext = appCtx
                 val prevSilent = silentAudioTrack != null
                 if (nextTurnActive != null) {
                     turnActive = nextTurnActive
-                    if (!nextTurnActive) nativeTrafficUntilMs = 0L
+                    if (!nextTurnActive) {
+                        nativeTrafficUntilMs = 0L
+                        mainHandler.removeCallbacks(releaseIdleTrafficRunnable)
+                    }
                 }
                 if (nextPhoneActive != null) phoneControlActive = nextPhoneActive
                 if (nextRemoteControlActive != null) remoteControlActive = nextRemoteControlActive

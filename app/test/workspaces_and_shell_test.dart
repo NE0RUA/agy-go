@@ -81,16 +81,16 @@ void main() {
       );
     });
 
-    test('SettingsController hides status bar by default and persists toggle', () async {
+    test('SettingsController shows edge-to-edge status bar by default and persists toggle', () async {
       final container = ProviderContainer();
       addTearDown(container.dispose);
 
-      expect(container.read(settingsProvider).hideStatusBar, isTrue);
-      await container.read(settingsProvider.notifier).setHideStatusBar(false);
       expect(container.read(settingsProvider).hideStatusBar, isFalse);
+      await container.read(settingsProvider.notifier).setHideStatusBar(true);
+      expect(container.read(settingsProvider).hideStatusBar, isTrue);
 
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getBool('agy.hideStatusBar'), isFalse);
+      expect(prefs.getBool('agy.hideStatusBar'), isTrue);
     });
 
     test('AppAccentId migrates legacy accent names safely', () {

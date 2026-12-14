@@ -6,6 +6,7 @@ import 'dart:async';
 
 import 'package:acp_client/acp_client.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -56,6 +57,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   final _scrollController = ScrollController();
   final _composerController = TextEditingController();
   final _scrolledUnder = ValueNotifier<double>(0);
+  final _bottomScrolled = ValueNotifier<double>(0);
   final _jumpPill = ValueNotifier<({bool show, bool unread})>(
     (show: false, unread: false),
   );
@@ -68,10 +70,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   double? _measuredDockHeight;
   final Map<String, GlobalKey> _itemKeys = {};
   String? _highlightedItemId;
+  String? _scrollTargetId;
   Timer? _highlightTimer;
 
-  GlobalKey _keyForItem(String itemId) =>
-      _itemKeys.putIfAbsent(itemId, () => GlobalKey(debugLabel: 'turn_$itemId'));
+  GlobalKey? _keyForItem(String itemId) {
+    if (itemId != _highlightedItemId && itemId != _scrollTargetId) {
+      return null;
+    }
+    return _itemKeys.putIfAbsent(
+      itemId,
+      () => GlobalKey(debugLabel: 'turn_$itemId'),
+    );
+  }
 
   void _scrollToTranscriptItem(String targetId) {
     final items = ref.read(chatProvider).transcript.items;
@@ -80,9 +90,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
     _pinnedToBottom = false;
     _highlightTimer?.cancel();
-    setState(() => _highlightedItemId = targetId);
+    setState(() {
+      _highlightedItemId = targetId;
+      _scrollTargetId = targetId;
+    });
     _highlightTimer = Timer(const Duration(milliseconds: 1800), () {
-      if (mounted) setState(() => _highlightedItemId = null);
+      if (mounted) {
+        setState(() {
+          _highlightedItemId = null;
+          _scrollTargetId = null;
+        });
+        _itemKeys.clear();
+      }
     });
 
     void ensureVisibleIfMounted() {
@@ -176,6 +195,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     _scrollController.dispose();
     _composerController.dispose();
     _scrolledUnder.dispose();
+    _bottomScrolled.dispose();
     _jumpPill.dispose();
     super.dispose();
   }
@@ -183,11 +203,42 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   bool _isNearBottom(ScrollMetrics metrics, {double slop = 48}) =>
       (metrics.maxScrollExtent - metrics.pixels) <= slop;
 
-  void _updateScrollFade(ScrollMetrics metrics) {
-    final nextFade = (metrics.pixels / 24).clamp(0.0, 1.0);
-    if (_scrolledUnder.value != nextFade) {
+  bool _pendingFadeSync = false;
+
+  void _applyScrollFade(double nextFade, double nextBottom) {
+    if ((_scrolledUnder.value - nextFade).abs() > 0.01) {
       _scrolledUnder.value = nextFade;
     }
+    if ((_bottomScrolled.value - nextBottom).abs() > 0.01) {
+      _bottomScrolled.value = nextBottom;
+    }
+  }
+
+  void _updateScrollFade(ScrollMetrics metrics) {
+    final nextFade = (metrics.pixels / 24).clamp(0.0, 1.0);
+    final nextBottom =
+        ((metrics.maxScrollExtent - metrics.pixels) / 24).clamp(0.0, 1.0);
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      if (!_pendingFadeSync) {
+        _pendingFadeSync = true;
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          _pendingFadeSync = false;
+          if (!mounted) return;
+          if (_scrollController.hasClients) {
+            final pos = _scrollController.position;
+            _applyScrollFade(
+              (pos.pixels / 24).clamp(0.0, 1.0),
+              ((pos.maxScrollExtent - pos.pixels) / 24).clamp(0.0, 1.0),
+            );
+          } else {
+            _applyScrollFade(nextFade, nextBottom);
+          }
+        });
+      }
+      return;
+    }
+    _applyScrollFade(nextFade, nextBottom);
   }
 
   void _onScroll() {
@@ -361,10 +412,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
     final connAsync = ref.watch(activeConnectionProvider);
     final selectedWs = ref.watch(selectedWorkspaceProvider);
-    final currentSession = ref.watch(
-      sessionsProvider.select((s) => s.currentSession),
+    final currentSessionTitle = ref.watch(
+      sessionsProvider.select((s) {
+        final cur = s.currentSession;
+        return cur == null ? null : s.displayTitle(cur);
+      }),
     );
-    final sessions = ref.watch(sessionsProvider);
     final phoneApprovals = ref.watch(
       phoneControlProvider.select((p) => p.pendingApprovals),
     );
@@ -398,9 +451,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final headerTitle = hasSession
         ? (chat.title?.isNotEmpty == true
               ? chat.title!
-              : (currentSession != null
-                    ? sessions.displayTitle(currentSession)
-                    : '当前对话'))
+              : (currentSessionTitle ?? '当前对话'))
         : 'AGY Go';
 
     return PetStage(
@@ -549,7 +600,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     children: [
                       Positioned.fill(
                         child: IgnorePointer(
-                          child: BottomFade(height: bottomPad + 96),
+                          child: ValueListenableBuilder<double>(
+                            valueListenable: _bottomScrolled,
+                            builder: (context, tBottom, _) => BottomFade(
+                              height: bottomPad + 96,
+                              intensity: chat.hasItems
+                                  ? (0.35 + 0.65 * tBottom).clamp(0.0, 1.0)
+                                  : 0.0,
+                              blurIntensity: chat.hasItems ? tBottom : 0.0,
+                              blurSigma: 8,
+                            ),
+                          ),
                         ),
                       ),
                       Padding(

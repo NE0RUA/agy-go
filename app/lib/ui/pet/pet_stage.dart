@@ -313,7 +313,7 @@ class PetPerchLayer extends ConsumerStatefulWidget {
 }
 
 class PetPerchLayerState extends ConsumerState<PetPerchLayer>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   PerchSpot? _spot;
   List<Rect> _avoids = const [];
   bool _covered = false;
@@ -341,11 +341,16 @@ class PetPerchLayerState extends ConsumerState<PetPerchLayer>
   double _keyboardInset = 0.0;
 
   Ticker? _physicsTicker;
+  Timer? _walkTimer;
   Duration _lastTick = Duration.zero;
+  AppLifecycleState _lifecycle = AppLifecycleState.resumed;
+  bool _tickerEnabled = true;
 
   int _lastSeenBubbleSeq = 0;
   String? _activeBubble;
-  double _bubbleRemainingSec = 0.0;
+  bool _bubbleFading = false;
+  Timer? _bubbleFadeTimer;
+  Timer? _bubbleDismissTimer;
 
   @visibleForTesting
   PerchKind? get activePerchKind => _spot?.kind;
@@ -362,6 +367,7 @@ class PetPerchLayerState extends ConsumerState<PetPerchLayer>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.registry.addListener(_schedulePoll);
     widget.scrolling?.addListener(_onScrollingChanged);
     FocusManager.instance.addListener(_onFocusChanged);
@@ -371,10 +377,23 @@ class PetPerchLayerState extends ConsumerState<PetPerchLayer>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _tickerEnabled = TickerMode.valuesOf(context).enabled;
     // Re-poll when screen size or keyboard viewInsets change.
     MediaQuery.sizeOf(context);
     _keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     _schedulePoll();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _lifecycle = state;
+    if (state != AppLifecycleState.resumed) {
+      _physicsTicker?.stop();
+      _walkTimer?.cancel();
+      _walkTimer = null;
+    } else if (mounted) {
+      setState(() {});
+    }
   }
 
   @override
@@ -393,6 +412,7 @@ class PetPerchLayerState extends ConsumerState<PetPerchLayer>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.registry.removeListener(_schedulePoll);
     widget.scrolling?.removeListener(_onScrollingChanged);
     FocusManager.instance.removeListener(_onFocusChanged);
@@ -401,6 +421,10 @@ class PetPerchLayerState extends ConsumerState<PetPerchLayer>
     _hop.removeListener(_onHopTick);
     _hop.dispose();
     _physicsTicker?.dispose();
+    _walkTimer?.cancel();
+    _walkTimer = null;
+    _bubbleFadeTimer?.cancel();
+    _bubbleDismissTimer?.cancel();
     super.dispose();
   }
 
@@ -617,18 +641,42 @@ class PetPerchLayerState extends ConsumerState<PetPerchLayer>
         ctx.findAncestorWidgetOfExactType<EditableText>() != null;
   }
 
+  void _showBubble(String text) {
+    _bubbleFadeTimer?.cancel();
+    _bubbleDismissTimer?.cancel();
+    _activeBubble = text;
+    _bubbleFading = false;
+    _bubbleFadeTimer = Timer(const Duration(milliseconds: 2450), () {
+      if (!mounted) return;
+      setState(() => _bubbleFading = true);
+    });
+    _bubbleDismissTimer = Timer(const Duration(milliseconds: 2800), () {
+      if (!mounted) return;
+      setState(() {
+        _activeBubble = null;
+        _bubbleFading = false;
+      });
+    });
+  }
+
+  void _stopMotion() {
+    _physicsTicker?.stop();
+    _walkTimer?.cancel();
+    _walkTimer = null;
+  }
+
   void _syncPhysicsTicker({
     required bool reduced,
     required bool canWalk,
     required bool isFalling,
   }) {
-    final needsTick = !reduced &&
-        (canWalk ||
-            isFalling ||
-            _landSquash > 0.001 ||
-            _pokeBounce > 0.001 ||
-            _bubbleRemainingSec > 0.001);
-    if (needsTick) {
+    if (reduced || !_tickerEnabled || _lifecycle != AppLifecycleState.resumed) {
+      _stopMotion();
+      return;
+    }
+    final needsHighRate =
+        isFalling || _landSquash > 0.001 || _pokeBounce > 0.001;
+    if (needsHighRate) {
       _physicsTicker ??= createTicker(_onPhysicsTick);
       if (!_physicsTicker!.isActive) {
         _lastTick = Duration.zero;
@@ -636,6 +684,61 @@ class PetPerchLayerState extends ConsumerState<PetPerchLayer>
       }
     } else {
       _physicsTicker?.stop();
+    }
+
+    if (canWalk && !needsHighRate) {
+      _walkTimer ??= Timer.periodic(
+        const Duration(milliseconds: 36),
+        (_) => _onWalkStep(0.036),
+      );
+    } else if (_walkTimer != null) {
+      _walkTimer?.cancel();
+      _walkTimer = null;
+    }
+  }
+
+  void _onWalkStep(double dt) {
+    if (!mounted || _lifecycle != AppLifecycleState.resumed || !_tickerEnabled) {
+      _walkTimer?.cancel();
+      _walkTimer = null;
+      return;
+    }
+    final action = ref.read(petActionProvider);
+    final spot = _spot;
+    if (spot == null ||
+        action.effectiveMood != PetMood.walk ||
+        action.isDragging ||
+        action.isFalling ||
+        _covered ||
+        _isUserTypingInComposer ||
+        (widget.scrolling?.value ?? false)) {
+      if (_walkBlocked && action.effectiveMood != PetMood.walk) {
+        _walkBlocked = false;
+      }
+      return;
+    }
+    final settings = ref.read(petSettingsProvider);
+    final petSize = settings.petSizeDp.toDouble().clamp(48.0, 112.0);
+    final cur = _activeFootX ?? _currentFootX(spot);
+    final step = stepPerchWalk(
+      curX: cur,
+      facingRight: _facingRight,
+      dt: dt,
+      perchWidth: spot.rect.width,
+      perchLeftInStage: spot.rect.left,
+      perchTopInStage: spot.rect.top,
+      petSize: petSize,
+      stageWidth: _stageSize?.width,
+      avoidRectsInStage: _avoids,
+    );
+    if (step.moved) {
+      _activeFootX = step.x;
+      _facingRight = step.facingRight;
+      _walkBlocked = false;
+      setState(() {});
+    } else if (!_walkBlocked) {
+      _walkBlocked = true;
+      setState(() {});
     }
   }
 
@@ -652,10 +755,6 @@ class PetPerchLayerState extends ConsumerState<PetPerchLayer>
     if (!mounted) return;
 
     final action = ref.read(petActionProvider);
-    final settings = ref.read(petSettingsProvider);
-    final petSize = settings.petSizeDp.toDouble().clamp(48.0, 112.0);
-    final spot = _spot;
-    final stageW = _stageSize?.width;
     var changed = false;
 
     // 1. Slow floaty landing back down onto the active perch top edge
@@ -677,36 +776,6 @@ class PetPerchLayerState extends ConsumerState<PetPerchLayer>
           ref.read(petActionProvider.notifier).finishLanding();
         }
       }
-    } else if (spot != null &&
-        action.effectiveMood == PetMood.walk &&
-        !action.isDragging &&
-        !_covered &&
-        !_isUserTypingInComposer &&
-        !(widget.scrolling?.value ?? false)) {
-      // 2. Calm horizontal stroll bounded by the active perch capsule & stage
-      final cur = _activeFootX ?? _currentFootX(spot);
-      final step = stepPerchWalk(
-        curX: cur,
-        facingRight: _facingRight,
-        dt: dt,
-        perchWidth: spot.rect.width,
-        perchLeftInStage: spot.rect.left,
-        perchTopInStage: spot.rect.top,
-        petSize: petSize,
-        stageWidth: stageW,
-        avoidRectsInStage: _avoids,
-      );
-      if (step.moved) {
-        _activeFootX = step.x;
-        _facingRight = step.facingRight;
-        _walkBlocked = false;
-        changed = true;
-      } else if (!_walkBlocked) {
-        _walkBlocked = true;
-        changed = true;
-      }
-    } else if (_walkBlocked && action.effectiveMood != PetMood.walk) {
-      _walkBlocked = false;
     }
 
     if (_landSquash > 0) {
@@ -717,23 +786,11 @@ class PetPerchLayerState extends ConsumerState<PetPerchLayer>
       _pokeBounce = math.max(0.0, _pokeBounce - dt * 5.0);
       changed = true;
     }
-    if (_bubbleRemainingSec > 0) {
-      _bubbleRemainingSec = math.max(0.0, _bubbleRemainingSec - dt);
-      if (_bubbleRemainingSec <= 0) {
-        _activeBubble = null;
-      }
-      changed = true;
-    }
 
     final postAction = ref.read(petActionProvider);
-    final stillWalking = postAction.effectiveMood == PetMood.walk &&
-        !postAction.isDragging &&
-        !_covered;
     if (!postAction.isFalling &&
-        !stillWalking &&
         _landSquash <= 0.001 &&
-        _pokeBounce <= 0.001 &&
-        _bubbleRemainingSec <= 0.001) {
+        _pokeBounce <= 0.001) {
       _physicsTicker?.stop();
     }
 
@@ -787,7 +844,7 @@ class PetPerchLayerState extends ConsumerState<PetPerchLayer>
       settingsProvider.select((s) => s.slimMode.showPet),
     );
     if (!settings.showInApp || !slimShowPet) {
-      _physicsTicker?.stop();
+      _stopMotion();
       if (widget.registry.leading.value) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
@@ -813,8 +870,7 @@ class PetPerchLayerState extends ConsumerState<PetPerchLayer>
     if (action.bubbleSeq != _lastSeenBubbleSeq) {
       _lastSeenBubbleSeq = action.bubbleSeq;
       if (action.bubbleText != null && action.bubbleText!.isNotEmpty) {
-        _activeBubble = action.bubbleText;
-        _bubbleRemainingSec = 2.8;
+        _showBubble(action.bubbleText!);
       }
     }
 
@@ -909,7 +965,7 @@ class PetPerchLayerState extends ConsumerState<PetPerchLayer>
             ? math.min(baselineOffset, minOffsetY)
             : rawOffsetY;
 
-        final hasBubble = _activeBubble != null && _bubbleRemainingSec > 0;
+        final hasBubble = _activeBubble != null;
         final maxBubbleWidth = math.max(120.0, math.min(220.0, stageW - 16.0));
         final petCenterStageX = (spot.rect.left + renderedFootX)
             .clamp(8.0, math.max(8.0, stageW - 8.0));
@@ -1045,18 +1101,16 @@ class PetPerchLayerState extends ConsumerState<PetPerchLayer>
                   offset: Offset(bubbleOffsetX, bubbleOffsetY),
                   child: IgnorePointer(
                     child: AnimatedOpacity(
-                      opacity: _covered ? 0.0 : 1.0,
+                      opacity: (_covered || _bubbleFading) ? 0.0 : 1.0,
                       duration: AppMotion.of(
                         context,
-                        const Duration(milliseconds: 160),
+                        Duration(milliseconds: _bubbleFading ? 320 : 160),
                       ),
                       child: ConstrainedBox(
                         constraints: BoxConstraints(maxWidth: maxBubbleWidth),
                         child: PetMicroBubble(
                           text: _activeBubble!,
-                          opacity: _bubbleRemainingSec < 0.35
-                              ? (_bubbleRemainingSec / 0.35).clamp(0.0, 1.0)
-                              : 1.0,
+                          opacity: 1.0,
                         ),
                       ),
                     ),

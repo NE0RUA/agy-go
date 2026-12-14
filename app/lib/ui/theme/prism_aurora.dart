@@ -8,7 +8,6 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'motion.dart';
@@ -60,15 +59,14 @@ abstract final class PrismAuroraShader {
 /// Full-bleed, bottom-anchored volumetric fBm horizon aurora + curved
 /// perspective halftone dot-matrix wave background for no-wallpaper home mode.
 ///
-/// Performance & battery invariants:
-/// - Isolated in its own [RepaintBoundary] and drives repaints purely through
-///   a [ValueNotifier] passed to [CustomPainter.repaint] (zero `setState()` or
-///   widget rebuilds per frame).
-/// - Throttled to ~30 fps (`34ms` cadence) matching `horizon-bg.js`.
-/// - Automatically pauses at `0 fps` when backgrounded, under reduced motion,
-///   or when covered by another route (`TickerMode` disabled).
-/// - Renders full-bleed so shader coordinates match `(0..size.width, 0..size.height)`
-///   1:1 with zero vertical clipping; upper clear sky exits early in the shader.
+/// Performance & thermal invariants:
+/// - Defaults to static first-frame rendering (`animate = false`, `0 fps` idle)
+///   so Xiaomi 15 LTPO can drop to 1Hz and Adreno GPU never idles warm.
+/// - When optional slow-flow [animate] is enabled, paces at low 10 fps (`100ms`
+///   Timer, no 120Hz Ticker) and pauses immediately when backgrounded, under
+///   reduced motion, or covered by another route (`TickerMode` disabled).
+/// - Allocates and reuses a persistent [ui.FragmentShader] inside State instead
+///   of allocating/disposing a shader every paint().
 class PrismAuroraLayer extends StatefulWidget {
   const PrismAuroraLayer({
     super.key,
@@ -76,7 +74,7 @@ class PrismAuroraLayer extends StatefulWidget {
     this.mode = PrismAuroraMode.welcome,
     this.reachOverride,
     this.presenceOverride,
-    this.animate = true,
+    this.animate = false,
   });
 
   final Brightness brightness;
@@ -86,7 +84,7 @@ class PrismAuroraLayer extends StatefulWidget {
   final double? reachOverride;
   final double? presenceOverride;
 
-  /// Whether continuous flowing animation is enabled (`false` in static previews).
+  /// Whether slow flowing animation (`10 fps` Timer) is enabled. Defaults to `false`.
   final bool animate;
 
   @override
@@ -94,17 +92,19 @@ class PrismAuroraLayer extends StatefulWidget {
 }
 
 class _PrismAuroraLayerState extends State<PrismAuroraLayer>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  // ~30 fps budget matching horizon-bg.js (34ms interval).
-  static const _minTickInterval = Duration(milliseconds: 34);
+    with WidgetsBindingObserver {
+  // Low-frequency flow (~10 fps) when slow animation is explicitly enabled.
+  static const _flowInterval = Duration(milliseconds: 100);
 
-  late final Ticker _ticker;
+  Timer? _flowTimer;
+  DateTime? _lastStepAt;
   final ValueNotifier<double> _flowSec = ValueNotifier<double>(0.0);
   late final Listenable _repaintListenable;
 
+  ui.FragmentProgram? _shaderProgram;
+  ui.FragmentShader? _shader;
+
   AppLifecycleState _lifecycle = AppLifecycleState.resumed;
-  Duration _lastTickElapsed = Duration.zero;
-  Duration _lastEmitElapsed = Duration.zero;
   double _accumulatedSec = 0.0;
   bool _reducedMotion = false;
   bool _tickerEnabled = true;
@@ -113,13 +113,25 @@ class _PrismAuroraLayerState extends State<PrismAuroraLayer>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _ticker = createTicker(_onTick);
     _repaintListenable = Listenable.merge([
       _flowSec,
       PrismAuroraShader.programListenable,
     ]);
+    PrismAuroraShader.programListenable.addListener(_syncShaderInstance);
     if (PrismAuroraShader.isSupported && PrismAuroraShader.program == null) {
       unawaited(PrismAuroraShader.precache());
+    }
+    _syncShaderInstance();
+  }
+
+  void _syncShaderInstance() {
+    final nextProgram = PrismAuroraShader.program;
+    if (identical(_shaderProgram, nextProgram)) return;
+    _shader?.dispose();
+    _shader = null;
+    _shaderProgram = nextProgram;
+    if (nextProgram != null) {
+      _shader = nextProgram.fragmentShader();
     }
   }
 
@@ -128,21 +140,21 @@ class _PrismAuroraLayerState extends State<PrismAuroraLayer>
     super.didChangeDependencies();
     _reducedMotion = AppMotion.reduced(context);
     _tickerEnabled = TickerMode.valuesOf(context).enabled;
-    _syncTicker();
+    _syncTimer();
   }
 
   @override
   void didUpdateWidget(covariant PrismAuroraLayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.animate != widget.animate) {
-      _syncTicker();
+      _syncTimer();
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _lifecycle = state;
-    _syncTicker();
+    _syncTimer();
   }
 
   bool get _shouldAnimate =>
@@ -151,47 +163,43 @@ class _PrismAuroraLayerState extends State<PrismAuroraLayer>
       _tickerEnabled &&
       _lifecycle == AppLifecycleState.resumed;
 
-  void _syncTicker() {
+  void _syncTimer() {
     if (_shouldAnimate) {
-      if (!_ticker.isActive) {
-        _lastTickElapsed = Duration.zero;
-        _lastEmitElapsed = Duration.zero;
-        _ticker.start();
+      if (_flowTimer == null) {
+        _lastStepAt = DateTime.now();
+        _flowTimer = Timer.periodic(_flowInterval, (_) {
+          if (!mounted || !_shouldAnimate) return;
+          final now = DateTime.now();
+          final prev = _lastStepAt ?? now;
+          _lastStepAt = now;
+          final rawDt =
+              (now.difference(prev).inMicroseconds / 1000000.0).clamp(0.0, 0.12);
+          _accumulatedSec = (_accumulatedSec + rawDt) % 6283.185307;
+          _flowSec.value = _accumulatedSec;
+        });
       }
-    } else if (_ticker.isActive) {
-      _ticker.stop();
+    } else if (_flowTimer != null) {
+      _flowTimer?.cancel();
+      _flowTimer = null;
+      _lastStepAt = null;
     }
-  }
-
-  void _onTick(Duration elapsed) {
-    if (_lastTickElapsed == Duration.zero) {
-      _lastTickElapsed = elapsed;
-      _lastEmitElapsed = elapsed;
-      return;
-    }
-    final sinceEmit = elapsed - _lastEmitElapsed;
-    if (sinceEmit < _minTickInterval) return;
-
-    final rawDt = (elapsed - _lastTickElapsed).inMicroseconds / 1000000.0;
-    _lastTickElapsed = elapsed;
-    _lastEmitElapsed = elapsed;
-
-    // Clamp dt <= 0.05s just like horizon-bg.js so resume never jumps abruptly.
-    final clampedDt = rawDt.clamp(0.0, 0.05);
-    _accumulatedSec = (_accumulatedSec + clampedDt) % 6283.185307;
-    _flowSec.value = _accumulatedSec;
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _ticker.dispose();
+    PrismAuroraShader.programListenable.removeListener(_syncShaderInstance);
+    _flowTimer?.cancel();
+    _flowTimer = null;
+    _shader?.dispose();
+    _shader = null;
     _flowSec.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    _syncShaderInstance();
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final still = !widget.animate || _reducedMotion;
     final presence = widget.presenceOverride ?? widget.mode.presence;
@@ -202,6 +210,7 @@ class _PrismAuroraLayerState extends State<PrismAuroraLayer>
           key: const ValueKey('home-prism-aurora'),
           painter: _HorizonAuroraPainter(
             flowSec: _flowSec,
+            shader: _shader,
             repaint: _repaintListenable,
             isDark: widget.brightness == Brightness.dark,
             dpr: dpr,
@@ -219,6 +228,7 @@ class _PrismAuroraLayerState extends State<PrismAuroraLayer>
 class _HorizonAuroraPainter extends CustomPainter {
   const _HorizonAuroraPainter({
     required this.flowSec,
+    required this.shader,
     required Listenable repaint,
     required this.isDark,
     required this.dpr,
@@ -228,6 +238,7 @@ class _HorizonAuroraPainter extends CustomPainter {
   }) : super(repaint: repaint);
 
   final ValueNotifier<double> flowSec;
+  final ui.FragmentShader? shader;
   final bool isDark;
   final double dpr;
   final bool still;
@@ -237,7 +248,7 @@ class _HorizonAuroraPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty || presence <= 0.001) return;
-    final sec = flowSec.value;
+    final sec = still ? 0.0 : flowSec.value;
     final timeSec = 12.0 + sec;
     final breath = still
         ? 0.58
@@ -245,33 +256,26 @@ class _HorizonAuroraPainter extends CustomPainter {
             0.24 * math.sin(sec * 1.15) +
             0.06 * math.sin(sec * 2.05 + 0.9);
 
-    final program = PrismAuroraShader.program;
-    if (program != null) {
-      final shader = program.fragmentShader();
-      try {
-        // 0..1: uSize (logical dp)
-        shader.setFloat(0, size.width);
-        shader.setFloat(1, size.height);
-        // 2..5: uMetrics (dpr, timeSec, isDark, reach)
-        shader.setFloat(2, dpr.clamp(1.0, 4.0));
-        shader.setFloat(3, timeSec);
-        shader.setFloat(4, isDark ? 1.0 : 0.0);
-        shader.setFloat(5, reach);
-        // 6..7: uEnergy (intensity/breath, presence)
-        shader.setFloat(6, breath);
-        shader.setFloat(7, presence);
-        canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
-        return;
-      } finally {
-        shader.dispose();
-      }
+    final activeShader = shader;
+    if (activeShader != null) {
+      // 0..1: uSize (logical dp)
+      activeShader.setFloat(0, size.width);
+      activeShader.setFloat(1, size.height);
+      // 2..5: uMetrics (dpr, timeSec, isDark, reach)
+      activeShader.setFloat(2, dpr.clamp(1.0, 4.0));
+      activeShader.setFloat(3, timeSec);
+      activeShader.setFloat(4, isDark ? 1.0 : 0.0);
+      activeShader.setFloat(5, reach);
+      // 6..7: uEnergy (intensity/breath, presence)
+      activeShader.setFloat(6, breath);
+      activeShader.setFloat(7, presence);
+      canvas.drawRect(Offset.zero & size, Paint()..shader = activeShader);
+      return;
     }
 
     _paintFallback(canvas, size, timeSec, breath);
   }
 
-  /// Lightweight Canvas 2D radial gradient fallback matching `horizon-bg.js`
-  /// when the GPU FragmentProgram is still compiling or unavailable in tests.
   void _paintFallback(Canvas canvas, Size size, double timeSec, double breath) {
     final w = size.width;
     final h = size.height;
@@ -303,6 +307,7 @@ class _HorizonAuroraPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_HorizonAuroraPainter old) =>
+      old.shader != shader ||
       old.isDark != isDark ||
       old.dpr != dpr ||
       old.still != still ||

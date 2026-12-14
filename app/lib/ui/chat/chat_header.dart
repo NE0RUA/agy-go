@@ -93,8 +93,8 @@ class ChatHeader extends StatelessWidget {
             top: 0,
             child: ValueListenableBuilder<double>(
               valueListenable: scrolledUnder!,
-              builder: (context, t, child) => Opacity(opacity: t, child: child),
-              child: TopFade(height: top + barH + 12),
+              builder: (context, t, _) =>
+                  TopFade(height: top + barH + 16, intensity: t),
             ),
           ),
         Padding(

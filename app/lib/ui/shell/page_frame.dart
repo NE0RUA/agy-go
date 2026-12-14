@@ -1,18 +1,16 @@
-// Adapted from DSH Go (AGPL-3.0) — see THIRD_PARTY_NOTICES.md.
+// Adapted from DSH Go (AGPL-3.0) and compose-miuix-ui/miuix — see THIRD_PARTY_NOTICES.md.
 
 import 'dart:math' as math;
 
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../common/side_insets.dart';
 import '../theme/theme.dart';
 
-/// Standard frame for every secondary page in AGY Go (exact DSH Go AppPage).
-///
-/// No solid AppBar slab: floating 44dp circular chrome-glass back button top-left,
-/// large scrolling headline that continuously fades into a compact centered bar title,
-/// and a feathered BackdropVeil behind the top chrome once content scrolls underneath.
+/// Standard frame for every secondary page in AGY Go (DSH Go AppPage + MIUIX top/bottom
+/// scroll-driven progressive blur under visible edge-to-edge system bars).
 class AppPage extends StatefulWidget {
   const AppPage({
     super.key,
@@ -80,13 +78,53 @@ class _AppPageState extends State<AppPage> {
   ScrollController get _controller =>
       widget.controller ?? (_ownedController ??= ScrollController());
   final _offset = ValueNotifier(0.0);
+  final _bottomOverflow = ValueNotifier(0.0);
   final _headerKey = GlobalKey();
   double _headerHeight = 56;
+  bool _pendingMetricsSync = false;
 
   void _syncScrollOffset() {
-    _offset.value = _controller.hasClients
-        ? math.min(_controller.offset, _maxHeaderHeight)
-        : 0.0;
+    if (!_controller.hasClients) {
+      _applyScrollValues(0.0, 0.0);
+      return;
+    }
+    _syncScrollMetrics(_controller.position);
+  }
+
+  void _applyScrollValues(double topNext, double bottomNext) {
+    if (_offset.value != topNext) {
+      _offset.value = topNext;
+    }
+    if ((_bottomOverflow.value - bottomNext).abs() > 0.01) {
+      _bottomOverflow.value = bottomNext;
+    }
+  }
+
+  void _syncScrollMetrics(ScrollMetrics metrics) {
+    final topNext = math.min(math.max(0.0, metrics.pixels), _maxHeaderHeight);
+    final remaining = metrics.maxScrollExtent - metrics.pixels;
+    final bottomNext = (remaining / 24.0).clamp(0.0, 1.0);
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      if (!_pendingMetricsSync) {
+        _pendingMetricsSync = true;
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          _pendingMetricsSync = false;
+          if (!mounted) return;
+          if (_controller.hasClients) {
+            final pos = _controller.position;
+            _applyScrollValues(
+              math.min(math.max(0.0, pos.pixels), _maxHeaderHeight),
+              ((pos.maxScrollExtent - pos.pixels) / 24.0).clamp(0.0, 1.0),
+            );
+          } else {
+            _applyScrollValues(topNext, bottomNext);
+          }
+        });
+      }
+      return;
+    }
+    _applyScrollValues(topNext, bottomNext);
   }
 
   @override
@@ -116,6 +154,7 @@ class _AppPageState extends State<AppPage> {
     _controller.removeListener(_syncScrollOffset);
     _ownedController?.dispose();
     _offset.dispose();
+    _bottomOverflow.dispose();
     super.dispose();
   }
 
@@ -146,6 +185,7 @@ class _AppPageState extends State<AppPage> {
     final topInset = math.max(padding.top, 8.0);
     const barHeight = 56.0;
     final top = topInset + barHeight;
+    final bottomBlurHeight = math.max(padding.bottom, 12.0) + 28.0;
     final inset = sideInsetFor(padding);
     final side = EdgeInsets.symmetric(
       horizontal: AppPage.sideFor(MediaQuery.sizeOf(context).width, inset: inset),
@@ -178,40 +218,52 @@ class _AppPageState extends State<AppPage> {
       );
     }
 
-    Widget scrollBody = CustomScrollView(
-      controller: _controller,
-      physics: AppMotion.scrollPhysics(context),
-      slivers: [
-        SliverToBoxAdapter(child: SizedBox(height: top)),
-        if (header != null)
-          SliverPadding(
-            padding: side,
-            sliver: SliverToBoxAdapter(
-              child: ValueListenableBuilder<double>(
-                valueListenable: _offset,
-                builder: (context, offset, child) => Opacity(
-                  opacity: _headerOpacity(offset),
-                  alwaysIncludeSemantics: true,
-                  child: TickerMode(
-                    enabled: _headerOpacity(offset) > 0,
-                    child: Transform.scale(
-                      scale: 1 + (-offset / 900).clamp(0.0, 0.1),
-                      alignment: AlignmentDirectional.topStart,
-                      child: child,
+    Widget scrollBody = NotificationListener<ScrollMetricsNotification>(
+      onNotification: (n) {
+        if (n.depth == 0) _syncScrollMetrics(n.metrics);
+        return false;
+      },
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (n) {
+          if (n.depth == 0) _syncScrollMetrics(n.metrics);
+          return false;
+        },
+        child: CustomScrollView(
+          controller: _controller,
+          physics: AppMotion.scrollPhysics(context),
+          slivers: [
+            SliverToBoxAdapter(child: SizedBox(height: top)),
+            if (header != null)
+              SliverPadding(
+                padding: side,
+                sliver: SliverToBoxAdapter(
+                  child: ValueListenableBuilder<double>(
+                    valueListenable: _offset,
+                    builder: (context, offset, child) => Opacity(
+                      opacity: _headerOpacity(offset),
+                      alwaysIncludeSemantics: true,
+                      child: TickerMode(
+                        enabled: _headerOpacity(offset) > 0,
+                        child: Transform.scale(
+                          scale: 1 + (-offset / 900).clamp(0.0, 0.1),
+                          alignment: AlignmentDirectional.topStart,
+                          child: child,
+                        ),
+                      ),
                     ),
+                    child: KeyedSubtree(key: _headerKey, child: header),
                   ),
                 ),
-                child: KeyedSubtree(key: _headerKey, child: header),
               ),
-            ),
-          ),
-        for (final sliver in widget.slivers)
-          SliverPadding(padding: side, sliver: sliver),
-        if (widget.padBottom)
-          SliverToBoxAdapter(
-            child: SizedBox(height: padding.bottom + 32),
-          ),
-      ],
+            for (final sliver in widget.slivers)
+              SliverPadding(padding: side, sliver: sliver),
+            if (widget.padBottom)
+              SliverToBoxAdapter(
+                child: SizedBox(height: padding.bottom + 32),
+              ),
+          ],
+        ),
+      ),
     );
     if (widget.selectableBody) {
       scrollBody = SelectionArea(child: scrollBody);
@@ -225,20 +277,39 @@ class _AppPageState extends State<AppPage> {
           body: Stack(
             children: [
               RepaintBoundary(child: scrollBody),
+              // Top progressive blur + feathered scrim under status bar & top chrome.
               Positioned(
                 left: 0,
                 right: 0,
                 top: 0,
-                bottom: widget.solidBar ? 0 : null,
                 child: ValueListenableBuilder<double>(
                   valueListenable: _offset,
-                  builder: (context, offset, child) => Opacity(
-                    opacity: (offset / 24).clamp(0.0, 1.0),
-                    child: child,
+                  builder: (context, offset, _) {
+                    final t = (offset / 24).clamp(0.0, 1.0);
+                    return widget.solidBar
+                        ? BackdropVeil.top(
+                            height: top,
+                            feather: 14,
+                            intensity: t,
+                            progressiveBlur: true,
+                            blurSigma: 10,
+                          )
+                        : TopFade(height: top + 16, intensity: t);
+                  },
+                ),
+              ),
+              // Bottom MIUIX-style progressive blur & fade above edge-to-edge gesture bar.
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: ValueListenableBuilder<double>(
+                  valueListenable: _bottomOverflow,
+                  builder: (context, tBottom, _) => BottomFade(
+                    height: bottomBlurHeight,
+                    intensity: tBottom,
+                    blurSigma: 8,
                   ),
-                  child: widget.solidBar
-                      ? BackdropVeil.top(height: top, feather: 12)
-                      : TopFade(height: top + 12),
                 ),
               ),
               Positioned(
@@ -314,6 +385,7 @@ class GlassIconButton extends StatelessWidget {
     this.tier = GlassTier.chrome,
     this.size = 44,
     this.iconSize = 22,
+    this.glyph,
     this.badge,
   });
 
@@ -324,13 +396,13 @@ class GlassIconButton extends StatelessWidget {
   final GlassTier tier;
   final double size;
   final double iconSize;
+  final Widget? glyph;
   final Widget? badge;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final enabled = onPressed != null;
-    Widget button = SizedBox.square(
+    final button = SizedBox.square(
       dimension: size,
       child: GlassSurface(
         tier: tier,
@@ -338,52 +410,29 @@ class GlassIconButton extends StatelessWidget {
         grouped: grouped,
         onTap: onPressed,
         child: Center(
-          child: Icon(
-            icon,
-            size: iconSize,
-            color: enabled ? scheme.onSurface : DshColors.of(context).textDisabled,
-          ),
+          child:
+              glyph ??
+              Icon(
+                icon,
+                size: iconSize,
+                color: onPressed == null
+                    ? scheme.onSurface.withValues(alpha: 0.38)
+                    : scheme.onSurface,
+              ),
         ),
       ),
     );
-    if (badge case final badge?) {
-      button = Stack(
-        clipBehavior: Clip.none,
-        children: [
-          button,
-          Positioned(top: 4, right: 4, child: badge),
-        ],
-      );
-    }
-    if (tooltip case final tip?) button = Tooltip(message: tip, child: button);
-    return Semantics(
-      button: true,
-      enabled: enabled,
-      label: tooltip,
-      child: button,
-    );
-  }
-}
-
-class PageSectionLabel extends StatelessWidget {
-  const PageSectionLabel(this.text, {super.key});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-      child: Semantics(
-        header: true,
-        child: Text(
-          text,
-          style: theme.textTheme.labelLarge?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-      ),
-    );
+    final withBadge = badge == null
+        ? button
+        : Stack(
+            clipBehavior: Clip.none,
+            children: [
+              button,
+              Positioned(right: -2, top: -2, child: badge!),
+            ],
+          );
+    return tooltip == null
+        ? withBadge
+        : Tooltip(message: tooltip!, child: withBadge);
   }
 }

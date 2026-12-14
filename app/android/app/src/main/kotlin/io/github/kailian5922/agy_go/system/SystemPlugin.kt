@@ -22,6 +22,7 @@ import android.provider.Settings
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.github.kailian5922.agy_go.MainActivity
@@ -60,6 +61,7 @@ class SystemPlugin(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val channel = MethodChannel(messenger, METHOD_CHANNEL)
+    private val liveActionsChannel = EventChannel(messenger, LIVE_ACTIONS_CHANNEL)
     private val apkDownloadInFlight = AtomicBoolean(false)
     private var pendingPickerResult: MethodChannel.Result? = null
     private var pendingPickerKind: Int = 0
@@ -67,6 +69,17 @@ class SystemPlugin(
 
     init {
         channel.setMethodCallHandler(this)
+        liveActionsChannel.setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    LiveActivity.setActionSink(events)
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    LiveActivity.setActionSink(null)
+                }
+            },
+        )
         LiveActivity.refresh(context)
     }
 
@@ -142,6 +155,15 @@ class SystemPlugin(
                 thread(name = "agy-live-preview", isDaemon = true) {
                     val posted = runCatching {
                         LiveActivity.postPreview(context, accentColor)
+                    }.getOrDefault(false)
+                    mainHandler.post { result.success(posted) }
+                }
+            }
+            "previewLiveApproval" -> {
+                val accentColor = (call.argument<Any>("accentColor") as? Number)?.toInt()
+                thread(name = "agy-live-approval-preview", isDaemon = true) {
+                    val posted = runCatching {
+                        LiveActivity.postApprovalPreview(context, accentColor)
                     }.getOrDefault(false)
                     mainHandler.post { result.success(posted) }
                 }
@@ -1151,6 +1173,8 @@ class SystemPlugin(
     fun dispose() {
         AgyService.setTurnActive(context, false)
         channel.setMethodCallHandler(null)
+        liveActionsChannel.setStreamHandler(null)
+        LiveActivity.setActionSink(null)
         pendingPickerResult?.success(null)
         pendingPickerResult = null
         pendingCameraFile = null
@@ -1159,6 +1183,7 @@ class SystemPlugin(
 
     companion object {
         const val METHOD_CHANNEL = "agy/system"
+        const val LIVE_ACTIONS_CHANNEL = "agy/live_actions"
         private const val REQ_PICK_IMAGE = 0x601
         private const val REQ_PICK_FILE = 0x602
         private const val REQ_CAPTURE_PHOTO = 0x603

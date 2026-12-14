@@ -142,6 +142,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".notify.LiveActionReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".runtime.ScheduledTaskReceiver"
             android:exported="false" />
 

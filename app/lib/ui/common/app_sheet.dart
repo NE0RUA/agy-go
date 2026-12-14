@@ -110,6 +110,7 @@ Future<T?> showAppSheet<T>(
       );
       Widget surface([Animation<double>? held]) => glass
           ? _SheetGlass(
+              held: held,
               child: Material(type: MaterialType.transparency, child: content),
             )
           : content;
@@ -155,17 +156,19 @@ class _AppSheetRoute<T> extends ModalBottomSheetRoute<T> {
 }
 
 class _SheetGlass extends StatelessWidget {
-  const _SheetGlass({required this.child});
+  const _SheetGlass({this.held, required this.child});
 
+  final Animation<double>? held;
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => GlassSurface(
+  Widget build(BuildContext context) => SlidingGlass(
+    motion: ModalRoute.of(context)?.animation ?? kAlwaysCompleteAnimation,
+    held: held,
     tier: GlassTier.sheet,
     borderRadius: const BorderRadius.vertical(
       top: Radius.circular(AppShape.xl),
     ),
-    settled: 1.0,
     child: child,
   );
 }

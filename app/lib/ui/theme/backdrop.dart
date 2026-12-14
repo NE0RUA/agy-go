@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../common/progressive_blur.dart';
 import 'feather.dart';
 import 'prism_aurora.dart';
 import 'surfaces.dart';
@@ -33,9 +34,8 @@ class AppWallpaperScope extends InheritedWidget {
 }
 
 /// Full-screen Mist Glass backdrop: vertical low-chroma mist/night gradient plus
-/// two subtle ambient corner glows (optional homepage flowing prism aurora in
-/// no-wallpaper mode, or custom wallpaper under a mist scrim) so frosted
-/// chrome/sheet glass picks up soft colour.
+/// two subtle ambient corner glows (optional homepage static/slow-flow prism
+/// aurora in no-wallpaper mode, or custom wallpaper under a mist scrim).
 class AppBackdrop extends StatelessWidget {
   const AppBackdrop({
     super.key,
@@ -44,6 +44,7 @@ class AppBackdrop extends StatelessWidget {
     this.wallpaperPath,
     this.wallpaperOpacity,
     this.prismAurora = false,
+    this.prismAuroraAnimated = false,
     this.prismMode = PrismAuroraMode.welcome,
   });
 
@@ -55,6 +56,9 @@ class AppBackdrop extends StatelessWidget {
   /// Enables the bottom-anchored volumetric fBm horizon aurora & curved
   /// perspective halftone dot-matrix wave when no custom wallpaper is active.
   final bool prismAurora;
+
+  /// Whether [PrismAuroraLayer] flows slowly (`10 fps` Timer) instead of holding static (`0 fps`).
+  final bool prismAuroraAnimated;
   final PrismAuroraMode prismMode;
 
   @override
@@ -97,6 +101,7 @@ class AppBackdrop extends StatelessWidget {
             child: PrismAuroraLayer(
               brightness: brightness,
               mode: prismMode,
+              animate: prismAuroraAnimated,
             ),
           ),
         if (hasWallpaper)
@@ -126,27 +131,34 @@ class AppBackdrop extends StatelessWidget {
 }
 
 /// Paints the top strip of the page's backdrop feathered smoothly into transparent,
-/// keeping scrolled content from clashing with the floating glass header or status bar.
+/// paired optionally with MIUIX-style [ProgressiveBlur] without wrapping blur in Opacity.
 class BackdropVeil extends StatelessWidget {
   const BackdropVeil.top({
     super.key,
     required this.height,
-    this.feather = 12,
+    this.feather = 14,
+    this.intensity = 1.0,
+    this.progressiveBlur = false,
+    this.blurSigma = 10,
   });
 
   final double height;
   final double feather;
+  final double intensity;
+  final bool progressiveBlur;
+  final double blurSigma;
 
   @override
   Widget build(BuildContext context) {
+    final t = intensity.clamp(0.0, 1.0);
+    if (t <= 0.005 || height + feather <= 0) return const SizedBox.shrink();
     final s = DshSurfaces.of(context);
     final total = height + feather;
-    // In Liquid Glass mode, keep the top veil semi-translucent so scrolling
-    // content visibly glides beneath floating chrome pills and refracts cleanly.
-    final veilColor = s.isLiquidGlass
-        ? s.backdropTop.withValues(alpha: 0.56)
-        : s.backdropTop;
-    return IgnorePointer(
+    // Slightly translucent scrim over top progressive blur so content visibly
+    // blurs & fades beneath the edge-to-edge status bar and chrome pills.
+    final baseAlpha = s.isLiquidGlass ? 0.56 : (progressiveBlur ? 0.84 : 1.0);
+    final veilColor = s.backdropTop.withValues(alpha: baseAlpha * t);
+    final tint = IgnorePointer(
       child: Align(
         alignment: Alignment.topCenter,
         child: SizedBox(
@@ -157,9 +169,33 @@ class BackdropVeil extends StatelessWidget {
               gradient: featherFade(
                 color: veilColor,
                 height: total,
-                solidUntil: s.isLiquidGlass ? height * 0.45 : height,
+                solidUntil: s.isLiquidGlass || progressiveBlur
+                    ? height * 0.52
+                    : height,
               ),
             ),
+          ),
+        ),
+      ),
+    );
+    if (!progressiveBlur) return tint;
+    return IgnorePointer(
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: SizedBox(
+          height: total + 4,
+          width: double.infinity,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              ProgressiveBlur(
+                direction: AxisDirection.up,
+                height: total + 4,
+                maxSigma: blurSigma,
+                intensity: t,
+              ),
+              tint,
+            ],
           ),
         ),
       ),
@@ -198,7 +234,6 @@ class _BackdropPainter extends CustomPainter {
     if (glowPrimary case final color?) {
       _glow(canvas, Offset(size.width * 0.92, 0), longest * 0.62, color);
       if (liquidAura) {
-        // Subtle mid-left caustic ambient orb so scrolling glass chrome bends rich tone.
         _glow(
           canvas,
           Offset(size.width * 0.12, size.height * 0.36),

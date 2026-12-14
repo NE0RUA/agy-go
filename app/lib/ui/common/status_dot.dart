@@ -51,14 +51,8 @@ class StatusDot extends StatefulWidget {
 }
 
 class _StatusDotState extends State<StatusDot> with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1200),
-  );
-
-  late final Animation<double> _opacity = _pulse.drive(
-    Tween(begin: 1.0, end: 0.35).chain(CurveTween(curve: AppMotion.std)),
-  );
+  AnimationController? _pulse;
+  Animation<double>? _opacity;
 
   @override
   void didChangeDependencies() {
@@ -73,30 +67,46 @@ class _StatusDotState extends State<StatusDot> with SingleTickerProviderStateMix
   }
 
   void _sync() {
-    if (widget.tone == StatusTone.busy && !AppMotion.reduced(context)) {
-      if (!_pulse.isAnimating) _pulse.repeat(reverse: true);
-    } else {
-      _pulse
-        ..stop()
-        ..value = 0;
+    final active =
+        widget.tone == StatusTone.busy &&
+        !AppMotion.reduced(context) &&
+        TickerMode.valuesOf(context).enabled;
+    if (active) {
+      final controller = (_pulse ??= AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 1200),
+      ));
+      _opacity ??= controller.drive(
+        Tween(begin: 1.0, end: 0.35).chain(CurveTween(curve: AppMotion.std)),
+      );
+      if (!controller.isAnimating) controller.repeat(reverse: true);
+    } else if (_pulse != null) {
+      _pulse!.dispose();
+      _pulse = null;
+      _opacity = null;
     }
   }
 
   @override
   void dispose() {
-    _pulse.dispose();
+    _pulse?.dispose();
+    _pulse = null;
+    _opacity = null;
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return FadeTransition(
-      opacity: _opacity,
-      child: Container(
-        width: widget.size,
-        height: widget.size,
-        decoration: BoxDecoration(color: StatusDot.colorFor(context, widget.tone), shape: BoxShape.circle),
+    final dot = Container(
+      width: widget.size,
+      height: widget.size,
+      decoration: BoxDecoration(
+        color: StatusDot.colorFor(context, widget.tone),
+        shape: BoxShape.circle,
       ),
     );
+    final opacity = _opacity;
+    if (opacity == null) return dot;
+    return FadeTransition(opacity: opacity, child: dot);
   }
 }

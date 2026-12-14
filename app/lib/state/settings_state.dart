@@ -74,7 +74,7 @@ enum GlassMaterialStyle {
         'liquid' => GlassMaterialStyle.liquid,
         'frosted' || 'mist' => GlassMaterialStyle.frosted,
         'solid' || 'off' || 'none' => GlassMaterialStyle.solid,
-        _ => fallbackBlur ? GlassMaterialStyle.liquid : GlassMaterialStyle.solid,
+        _ => fallbackBlur ? GlassMaterialStyle.frosted : GlassMaterialStyle.solid,
       };
 }
 
@@ -352,12 +352,13 @@ class AppSettings {
     this.wallpaperDynamicColor = false,
     this.launcherIcon = 'default',
     this.slimMode = const SlimModeConfig(),
-    this.glassStyle = GlassMaterialStyle.liquid,
+    this.glassStyle = GlassMaterialStyle.frosted,
     this.glassTransparency = 1.0,
     this.liquidDispersion = false,
     this.liquidIntensity = 0.7,
     this.fluidMotion = true,
-    this.hideStatusBar = true,
+    this.hideStatusBar = false,
+    this.prismAuroraAnimated = false,
     this.chatTextScale = 1.0,
     this.foldCompletedTurns = false,
     this.localeCode = 'system',
@@ -383,6 +384,7 @@ class AppSettings {
     this.wallpaperPath,
     this.wallpaperOpacity = 0.22,
     this.quickPanelSwipe = true,
+    this.predictiveBack = true,
     this.preferredModelId,
     this.preferredThoughtLevel,
   });
@@ -400,6 +402,7 @@ class AppSettings {
   final double liquidIntensity;
   final bool fluidMotion;
   final bool hideStatusBar;
+  final bool prismAuroraAnimated;
   final double chatTextScale;
   final bool foldCompletedTurns;
   final String localeCode; // 'system' | 'zh' | 'en'
@@ -425,6 +428,7 @@ class AppSettings {
   final String? wallpaperPath;
   final double wallpaperOpacity;
   final bool quickPanelSwipe;
+  final bool predictiveBack;
   final String? preferredModelId;
   final String? preferredThoughtLevel;
 
@@ -458,6 +462,7 @@ class AppSettings {
     double? liquidIntensity,
     bool? fluidMotion,
     bool? hideStatusBar,
+    bool? prismAuroraAnimated,
     double? chatTextScale,
     bool? foldCompletedTurns,
     String? localeCode,
@@ -483,6 +488,7 @@ class AppSettings {
     String? Function()? wallpaperPath,
     double? wallpaperOpacity,
     bool? quickPanelSwipe,
+    bool? predictiveBack,
     String? Function()? preferredModelId,
     String? Function()? preferredThoughtLevel,
   }) => AppSettings(
@@ -500,7 +506,7 @@ class AppSettings {
             ? this.glassStyle
             : (glassBlur
                   ? (this.glassStyle == GlassMaterialStyle.solid
-                        ? GlassMaterialStyle.liquid
+                        ? GlassMaterialStyle.frosted
                         : this.glassStyle)
                   : GlassMaterialStyle.solid)),
     glassTransparency: glassTransparency ?? this.glassTransparency,
@@ -508,6 +514,7 @@ class AppSettings {
     liquidIntensity: liquidIntensity ?? this.liquidIntensity,
     fluidMotion: fluidMotion ?? this.fluidMotion,
     hideStatusBar: hideStatusBar ?? this.hideStatusBar,
+    prismAuroraAnimated: prismAuroraAnimated ?? this.prismAuroraAnimated,
     chatTextScale: chatTextScale ?? this.chatTextScale,
     foldCompletedTurns: foldCompletedTurns ?? this.foldCompletedTurns,
     localeCode: localeCode ?? this.localeCode,
@@ -536,6 +543,7 @@ class AppSettings {
     wallpaperPath: wallpaperPath == null ? this.wallpaperPath : wallpaperPath(),
     wallpaperOpacity: wallpaperOpacity ?? this.wallpaperOpacity,
     quickPanelSwipe: quickPanelSwipe ?? this.quickPanelSwipe,
+    predictiveBack: predictiveBack ?? this.predictiveBack,
     preferredModelId: preferredModelId == null
         ? this.preferredModelId
         : preferredModelId(),
@@ -563,6 +571,8 @@ class SettingsController extends Notifier<AppSettings> {
   static const _kLiquidIntensity = 'agy.liquidIntensity';
   static const _kFluidMotion = 'agy.fluidMotion';
   static const _kHideStatusBar = 'agy.hideStatusBar';
+  static const _kPrismAuroraAnimated = 'agy.prismAuroraAnimated';
+  static const _kPerfV2Migrated = 'agy.perfV2DefaultsMigrated';
   static const _kChatTextScale = 'agy.chatTextScale';
   static const _kFoldTurns = 'agy.foldCompletedTurns';
   static const _kLocaleCode = 'agy.localeCode';
@@ -588,6 +598,7 @@ class SettingsController extends Notifier<AppSettings> {
   static const _kWallpaperPath = 'agy.wallpaperPath';
   static const _kWallpaperOpacity = 'agy.wallpaperOpacity';
   static const _kQuickPanelSwipe = 'agy.quickPanelSwipe';
+  static const _kPredictiveBack = 'agy.predictiveBack';
   static const _kPreferredModel = 'agy.preferredModelId';
   static const _kPreferredThought = 'agy.preferredThoughtLevel';
   static const _kApiKey = 'agy.secret.geminiApiKey';
@@ -621,11 +632,24 @@ class SettingsController extends Notifier<AppSettings> {
                 ? AgyToolPermission.alwaysProceed
                 : AgyToolPermission.requestReview);
 
-      final legacyGlassBlur = prefs.getBool(_kGlassBlur) ?? true;
-      final glassStyle = GlassMaterialStyle.parse(
+      var legacyGlassBlur = prefs.getBool(_kGlassBlur) ?? true;
+      var glassStyle = GlassMaterialStyle.parse(
         prefs.getString(_kGlassStyle),
         fallbackBlur: legacyGlassBlur,
       );
+      var hideStatusBar = prefs.getBool(_kHideStatusBar) ?? false;
+      if (prefs.getBool(_kPerfV2Migrated) != true) {
+        if (prefs.containsKey(_kGlassStyle) &&
+            glassStyle == GlassMaterialStyle.liquid) {
+          glassStyle = GlassMaterialStyle.frosted;
+          await prefs.setString(_kGlassStyle, glassStyle.wireValue);
+        }
+        if (prefs.getBool(_kHideStatusBar) == true) {
+          hideStatusBar = false;
+          await prefs.setBool(_kHideStatusBar, false);
+        }
+        await prefs.setBool(_kPerfV2Migrated, true);
+      }
 
       var slimMode = const SlimModeConfig();
       final rawSlim = prefs.getString(_kSlimMode);
@@ -660,7 +684,8 @@ class SettingsController extends Notifier<AppSettings> {
           1.6,
         ),
         fluidMotion: prefs.getBool(_kFluidMotion) ?? true,
-        hideStatusBar: prefs.getBool(_kHideStatusBar) ?? true,
+        hideStatusBar: hideStatusBar,
+        prismAuroraAnimated: prefs.getBool(_kPrismAuroraAnimated) ?? false,
         chatTextScale: (prefs.getDouble(_kChatTextScale) ?? 1.0).clamp(0.85, 1.3),
         foldCompletedTurns: prefs.getBool(_kFoldTurns) ?? false,
         localeCode: prefs.getString(_kLocaleCode) ?? 'system',
@@ -695,6 +720,7 @@ class SettingsController extends Notifier<AppSettings> {
           0.55,
         ),
         quickPanelSwipe: prefs.getBool(_kQuickPanelSwipe) ?? true,
+        predictiveBack: prefs.getBool(_kPredictiveBack) ?? true,
         preferredModelId: prefs.getString(_kPreferredModel),
         preferredThoughtLevel: prefs.getString(_kPreferredThought),
       );
@@ -802,7 +828,7 @@ class SettingsController extends Notifier<AppSettings> {
   Future<void> setGlassBlur(bool enabled) async {
     final nextStyle = enabled
         ? (state.glassStyle == GlassMaterialStyle.solid
-              ? GlassMaterialStyle.liquid
+              ? GlassMaterialStyle.frosted
               : state.glassStyle)
         : GlassMaterialStyle.solid;
     await setGlassStyle(nextStyle);
@@ -850,6 +876,13 @@ class SettingsController extends Notifier<AppSettings> {
     state = state.copyWith(hideStatusBar: enabled);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kHideStatusBar, enabled);
+    await prefs.setBool(_kPerfV2Migrated, true);
+  }
+
+  Future<void> setPrismAuroraAnimated(bool enabled) async {
+    state = state.copyWith(prismAuroraAnimated: enabled);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kPrismAuroraAnimated, enabled);
   }
 
   Future<void> setChatTextScale(double scale) async {
@@ -1017,6 +1050,12 @@ class SettingsController extends Notifier<AppSettings> {
     state = state.copyWith(quickPanelSwipe: enabled);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kQuickPanelSwipe, enabled);
+  }
+
+  Future<void> setPredictiveBack(bool enabled) async {
+    state = state.copyWith(predictiveBack: enabled);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kPredictiveBack, enabled);
   }
 
   Future<void> setPreferredModelId(String? modelId) async {

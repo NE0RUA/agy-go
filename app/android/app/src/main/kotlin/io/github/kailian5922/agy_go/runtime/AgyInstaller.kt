@@ -503,7 +503,7 @@ class AgyInstaller(private val context: Context) {
         }
         throw IOException(
             "当前 APK 未内置 Appine 引擎（缺少 ${AppineRuntime.BUNDLED_RUNNER_LIB_NAME}）。" +
-                "请使用 ./runtime/build-appine.sh 构建包含 Appine 的安装包，或暂且切换为 PRoot Ubuntu / 原生运行模式。",
+                "请使用 ./runtime/build-appine.sh --with-rootfs 构建包含 Appine 与 Debian 13 镜像的安装包，或暂且切换为 PRoot Ubuntu / 原生运行模式。",
         )
     }
 
@@ -1018,7 +1018,6 @@ class AgyInstaller(private val context: Context) {
         binDir.mkdirs()
         homeDir.mkdirs()
         workspaceDir.mkdirs()
-        File(homeDir, ".cache/tmp").mkdirs()
         File(context.cacheDir, "tmp").mkdirs()
         ensureShellShims()
     }

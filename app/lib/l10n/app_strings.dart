@@ -67,6 +67,7 @@ class AppStrings {
   String get foldTurns => tr('完成后折叠思考与工具步骤', 'Collapse Thinking & Tools When Done');
   String get keepScreenOn => tr('模型运行时保持屏幕常亮', 'Keep Screen On While Running');
   String get quickPanelSwipe => tr('右侧左滑快捷面板', 'Swipe-Left Quick Panel');
+  String get predictiveBack => tr('预见式返回手势', 'Predictive Back Gesture');
   String get voiceAndTts => tr('语音与朗读', 'Voice & Read Aloud');
   String get phoneStorageMount => tr('手机存储挂载', 'Phone Storage Mount');
   String get mcpServers => tr('MCP 服务管理', 'MCP Servers');

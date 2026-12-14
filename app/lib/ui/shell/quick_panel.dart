@@ -314,6 +314,7 @@ class QuickPanel extends ConsumerWidget {
       motion: motion,
       tier: GlassTier.sheet,
       borderRadius: _radius,
+      liveBlur: true,
       child: content,
     );
   }

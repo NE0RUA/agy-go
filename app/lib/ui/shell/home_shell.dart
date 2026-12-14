@@ -250,9 +250,16 @@ class _HomeShellState extends ConsumerState<HomeShell>
     final quickPanelOn = ref.watch(
       settingsProvider.select((s) => s.quickPanelSwipe),
     );
+    final predictiveBack = ref.watch(
+      settingsProvider.select((s) => s.predictiveBack),
+    );
     final startupChoice = ref.watch(
       settingsProvider.select(
-        (s) => (loaded: s.loaded, chosen: s.runtimeModeChosen),
+        (s) => (
+          loaded: s.loaded,
+          chosen: s.runtimeModeChosen,
+          auroraAnimated: s.prismAuroraAnimated,
+        ),
       ),
     );
     final runtimeCaps = ref.watch(
@@ -296,20 +303,24 @@ class _HomeShellState extends ConsumerState<HomeShell>
           onOpenDestination: _openDestination,
         );
 
+    final atRootRest = (!_open || isWide) && !_quickPanelOpen;
     return PopScope(
-      canPop: (!_open || isWide) && !_quickPanelOpen,
+      canPop: atRootRest && predictiveBack,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (_quickPanelOpen) {
           _closeQuickPanel();
-        } else if (!isWide) {
+        } else if (_open && !isWide) {
           _closeDrawer();
+        } else if (!predictiveBack) {
+          unawaited(SystemNavigator.pop());
         }
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: dshSystemOverlay(Theme.of(context).brightness),
         child: AppBackdrop(
           prismAurora: true,
+          prismAuroraAnimated: startupChoice.auroraAnimated,
           prismMode: hasMessages
               ? PrismAuroraMode.conversation
               : PrismAuroraMode.welcome,

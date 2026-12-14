@@ -113,10 +113,7 @@ class _TerminalTab {
 /// - Mobile terminal shortcut toolbar with sticky `Ctrl`/`Alt`, `Esc`, `Tab`, `Ctrl+C`,
 ///   arrows, common symbols, `复制`, `粘贴`, and quick font-size controls
 class TerminalScreen extends ConsumerStatefulWidget {
-  const TerminalScreen({super.key, this.initialCommand});
-
-  /// Optional shell command executed automatically once the first tab connects.
-  final String? initialCommand;
+  const TerminalScreen({super.key});
 
   @override
   ConsumerState<TerminalScreen> createState() => _TerminalScreenState();
@@ -142,18 +139,10 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
     final conn = ref.read(activeConnectionProvider).value;
     final initialMode =
         conn?.sshConnection != null ? _TerminalMode.ssh : _TerminalMode.local;
-    _spawnTab(
-      mode: initialMode,
-      notify: false,
-      initialCommand: widget.initialCommand,
-    );
+    _spawnTab(mode: initialMode, notify: false);
   }
 
-  void _spawnTab({
-    _TerminalMode? mode,
-    bool notify = true,
-    String? initialCommand,
-  }) {
+  void _spawnTab({_TerminalMode? mode, bool notify = true}) {
     if (_tabs.length >= _maxTabs) {
       if (mounted) showBriefNotice(context, '最多同时打开 $_maxTabs 个终端标签');
       return;
@@ -168,7 +157,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
     _tabs.add(tab);
     _activeIndex = _tabs.length - 1;
     if (notify && mounted) setState(() {});
-    unawaited(_attach(tab, targetMode, initialCommand: initialCommand));
+    unawaited(_attach(tab, targetMode));
   }
 
   void _closeTab(int index) {
@@ -190,17 +179,6 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
     await tab.detach();
     tab.terminal.write('\r\n--- 切换终端会话 ---\r\n');
     await _attach(tab, next);
-  }
-
-  void _scheduleInitialCommand(_TerminalTab tab, int gen, String? command) {
-    final trimmed = command?.trim();
-    if (trimmed == null || trimmed.isEmpty) return;
-    unawaited(
-      Future<void>.delayed(const Duration(milliseconds: 280), () {
-        if (!mounted || gen != tab.attachGen || !_tabs.contains(tab)) return;
-        tab.terminal.onOutput?.call('$trimmed\r');
-      }),
-    );
   }
 
   void _routeTerminalOutput(_TerminalTab tab, String raw, void Function(String) sink) {
@@ -225,11 +203,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
     sink(modified);
   }
 
-  Future<void> _attach(
-    _TerminalTab tab,
-    _TerminalMode mode, {
-    String? initialCommand,
-  }) async {
+  Future<void> _attach(_TerminalTab tab, _TerminalMode mode) async {
     final gen = ++tab.attachGen;
     final conn = ref.read(activeConnectionProvider).value;
     if (mode == _TerminalMode.ssh && conn != null && conn.sshConnection != null) {
@@ -261,7 +235,6 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
             shell.resizeTerminal(w, h, pw, ph);
           } catch (_) {}
         };
-        _scheduleInitialCommand(tab, gen, initialCommand);
         return;
       } catch (e) {
         if (mounted && gen == tab.attachGen) {
@@ -295,9 +268,6 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
       tab.terminal.write('Appine Debian 13 终端 · 工作区: $guestCwd\r\n');
       tab.terminal.write('已启用用户态 Linux 内核（GNU bash / apt 与 Linux 版 agy）。\r\n');
       try {
-        try {
-          await Directory('$home/.cache/tmp').create(recursive: true);
-        } catch (_) {}
         final safBridge =
             await ref.read(localRuntimeProvider.notifier).ensureSafBridge();
         // Wait for first layout pass when possible so TerminalView has measured
@@ -341,19 +311,15 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
           '--env',
           'SHELL=/bin/bash',
           '--env',
-          'TMPDIR=/root/.cache/tmp',
-          '--env',
           'XDG_CONFIG_HOME=/root/.config',
           '--env',
           'XDG_CACHE_HOME=/root/.cache',
           '--env',
           'XDG_DATA_HOME=/root/.local/share',
           '--env',
-          'ANTIGRAVITY_APP_DATA_DIR=/root/.gemini/antigravity-cli',
-          '--env',
           'AGY_CLI_DISABLE_AUTO_UPDATE=true',
           '--env',
-          'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/bin:/root/.gemini/antigravity-cli/bin:/root/.gemini/antigravity/bin',
+          'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/bin',
           '--env',
           'SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt',
           if (runtime.phoneStorageMounted) ...[
@@ -404,7 +370,6 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
             } catch (_) {}
           },
         );
-        _scheduleInitialCommand(tab, gen, initialCommand);
         unawaited(
           proc.exitCode.then((code) {
             if (!mounted || gen != tab.attachGen || !_tabs.contains(tab)) {
@@ -438,8 +403,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
       try {
         final l2sDir = '$rootfs/.l2s';
         final prootTmp = '$home/.cache/proot-tmp';
-        final guestTmp = '$home/.cache/tmp';
-        for (final dir in [l2sDir, prootTmp, guestTmp]) {
+        for (final dir in [l2sDir, prootTmp]) {
           try {
             await Directory(dir).create(recursive: true);
           } catch (_) {}
@@ -480,10 +444,8 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
           'TERM=xterm-256color',
           'LANG=C.UTF-8',
           'SHELL=$guestShell',
-          'TMPDIR=/root/.cache/tmp',
-          'ANTIGRAVITY_APP_DATA_DIR=/root/.gemini/antigravity-cli',
           'AGY_CLI_DISABLE_AUTO_UPDATE=true',
-          'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/bin:/root/.gemini/antigravity-cli/bin:/root/.gemini/antigravity/bin',
+          'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/bin',
           if (hasCaBundle)
             'SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt',
           if (runtime.phoneStorageMounted) 'AGY_PHONE_STORAGE=/sdcard',
@@ -528,7 +490,6 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
           data,
           (out) => _handleNonPtyOutput(tab, proc, out),
         );
-        _scheduleInitialCommand(tab, gen, initialCommand);
         return;
       } catch (e) {
         if (!mounted || gen != tab.attachGen) return;
@@ -555,29 +516,21 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
           await Directory(tmpDir).create(recursive: true);
         } catch (_) {}
       }
-      final cliPluginBinDir = hasHome ? '$home/.gemini/antigravity-cli/bin' : '';
-      final legacyPluginBinDir = hasHome ? '$home/.gemini/antigravity/bin' : '';
-      final pathParts = <String>[
-        if (runtime.binPath != null && runtime.binPath!.isNotEmpty)
-          runtime.binPath!,
-        if (cliPluginBinDir.isNotEmpty) cliPluginBinDir,
-        if (legacyPluginBinDir.isNotEmpty) legacyPluginBinDir,
-        sysPath,
-      ];
       final env = <String, String>{
         if (hasHome) ...{
           'HOME': home,
           'XDG_CONFIG_HOME': '$home/.config',
           'XDG_CACHE_HOME': '$home/.cache',
           'XDG_DATA_HOME': '$home/.local/share',
-          'ANTIGRAVITY_APP_DATA_DIR': '$home/.gemini/antigravity-cli',
         },
         'SHELL': shellBin,
         'TMPDIR': tmpDir,
         'AGY_CLI_DISABLE_AUTO_UPDATE': 'true',
         if (runtime.phoneStorageMounted)
           'AGY_PHONE_STORAGE': runtime.phoneStoragePath,
-        'PATH': pathParts.join(':'),
+        'PATH': runtime.binPath != null && runtime.binPath!.isNotEmpty
+            ? '${runtime.binPath}:$sysPath'
+            : sysPath,
         'TERM': 'xterm-256color',
       };
       final cwdExists = await Directory(cwd).exists();
@@ -612,7 +565,6 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
         data,
         (out) => _handleNonPtyOutput(tab, proc, out),
       );
-      _scheduleInitialCommand(tab, gen, initialCommand);
     } catch (e) {
       if (mounted && gen == tab.attachGen) {
         tab.terminal.write('无法启动本机 Shell：$e\r\n');
@@ -791,18 +743,6 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
                     vertical: 4,
                   ),
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: _TermKeyChip(
-                        key: const ValueKey('term-key-keyboard'),
-                        label: '⌨',
-                        active: keyboard > 0,
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          _activeTab.imeController.toggleKeyboard(context);
-                        },
-                      ),
-                    ),
                     Padding(
                       padding: const EdgeInsets.only(right: 4),
                       child: _TermKeyChip(

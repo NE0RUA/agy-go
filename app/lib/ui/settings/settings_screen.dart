@@ -45,6 +45,7 @@ import '../shell/page_frame.dart';
 import '../system/keep_alive_screen.dart';
 import '../theme/theme.dart';
 import '../workspace/workspaces_ui.dart';
+import 'performance_page.dart';
 import 'settings_search_page.dart';
 import 'slim_mode_page.dart';
 
@@ -264,6 +265,13 @@ class SettingsScreen extends ConsumerWidget {
               value: Text('${settings.glassStyle.label} · $activeAccentLabel'),
               onTap: () => _push(context, const AppearancePage()),
             ),
+            SettingsTile(
+              icon: AppIcons.running,
+              tint: SettingsHues.appearance,
+              title: s.tr('性能与温控', 'Performance & Thermal'),
+              value: Text(s.tr('智能高刷 · 渐进模糊', 'Adaptive Hz · Blur')),
+              onTap: () => _push(context, const PerformancePage()),
+            ),
             SettingsSegmentTile<double>(
               icon: AppIcons.textSize,
               tint: SettingsHues.appearance,
@@ -353,6 +361,17 @@ class SettingsScreen extends ConsumerWidget {
               ),
               value: settings.quickPanelSwipe,
               onChanged: (v) => unawaited(notifier.setQuickPanelSwipe(v)),
+            ),
+            SettingsSwitchTile(
+              icon: AppIcons.back,
+              tint: SettingsHues.general,
+              title: s.predictiveBack,
+              subtitle: s.tr(
+                '侧滑返回时实时跟手预览上一页；关闭则使用传统返回过渡',
+                'Follow your finger to preview the previous page when swiping back; turn off for standard back navigation',
+              ),
+              value: settings.predictiveBack,
+              onChanged: (v) => unawaited(notifier.setPredictiveBack(v)),
             ),
             SettingsTile(
               icon: AppIcons.keepAlive,
@@ -1028,9 +1047,17 @@ class AppearancePage extends ConsumerWidget {
               icon: AppIcons.systemIsland,
               tint: SettingsHues.appearance,
               title: '隐藏顶部状态栏',
-              subtitle: '沉浸隐藏顶部系统状态栏，从屏幕顶部下滑可临时呼出',
+              subtitle: '沉浸隐藏顶部系统状态栏，从屏幕顶部下滑可临时呼出；关闭则保留透明 Edge-to-Edge 状态栏',
               value: settings.hideStatusBar,
               onChanged: (v) => unawaited(notifier.setHideStatusBar(v)),
+            ),
+            SettingsSwitchTile(
+              icon: AppIcons.edgeGlow,
+              tint: SettingsHues.appearance,
+              title: '主页极光慢速流动',
+              subtitle: '关闭后静止于首帧以最大化 LTPO 省电；开启后以低功耗 10 fps 缓慢流动',
+              value: settings.prismAuroraAnimated,
+              onChanged: (v) => unawaited(notifier.setPrismAuroraAnimated(v)),
             ),
             SettingsSwitchTile(
               icon: AppIcons.running,
@@ -1039,6 +1066,25 @@ class AppearancePage extends ConsumerWidget {
               subtitle: '抽屉视差、按压弹簧与页面跟随手势',
               value: settings.fluidMotion,
               onChanged: (v) => unawaited(notifier.setFluidMotion(v)),
+            ),
+            SettingsSwitchTile(
+              icon: AppIcons.back,
+              tint: SettingsHues.appearance,
+              title: '预见式返回手势',
+              subtitle: '侧滑返回时实时跟手预览上一页；关闭则使用传统返回过渡',
+              value: settings.predictiveBack,
+              onChanged: (v) => unawaited(notifier.setPredictiveBack(v)),
+            ),
+            SettingsTile(
+              icon: AppIcons.engine,
+              tint: SettingsHues.appearance,
+              title: '性能模式、刷新率与温控调节',
+              subtitle: '设置智能高刷、顶部/底部渐进模糊与高温自动降档策略',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const PerformancePage(),
+                ),
+              ),
             ),
           ],
         ),
@@ -2226,6 +2272,28 @@ class _NotificationSettingsPageState
               },
             ),
             SettingsTile(
+              icon: AppIcons.approval,
+              tint: 3,
+              title: '测试超级岛授权审批交互（30 秒）',
+              subtitle: '模拟工具执行请求确认，验证展开详情、允许/拒绝按钮与通知内快捷回复',
+              onTap: () async {
+                final accentColor =
+                    AppAccent.fromId(settings.accent).seed.toARGB32();
+                final ok = await ref
+                    .read(liveActivityChannelProvider)
+                    .previewApproval(accentColor: accentColor);
+                if (!context.mounted) return;
+                if (ok) {
+                  showBriefNotice(
+                    context,
+                    '已发送授权交互测试卡片，请展开超级岛 / 通知栏尝试「允许一次」「拒绝」或「回复」',
+                  );
+                } else {
+                  showBriefNotice(context, '请先开启系统通知权限后再试');
+                }
+              },
+            ),
+            SettingsTile(
               icon: AppIcons.notificationsOn,
               tint: SettingsHues.general,
               title: '发送测试普通通知',
@@ -2574,7 +2642,7 @@ class AboutPage extends ConsumerWidget {
             children: [
               AgyBrandMark(size: 54, color: theme.colorScheme.primary),
               const SizedBox(height: 12),
-              Text('AGY Go', style: theme.textTheme.headlineSmall),
+              Text('AGY Go · NE0RUA 优化版', style: theme.textTheme.headlineSmall),
               const SizedBox(height: 4),
               Text(
                 'v${dev.versionName} (build ${dev.versionCode})',
@@ -2584,7 +2652,7 @@ class AboutPage extends ConsumerWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                '面向 Google Antigravity CLI 的手机本机 & SSH 远程原生客户端。直连官方二进制与官方 ACP 协议，零反代、零转发。',
+                '面向 Google Antigravity CLI 的手机本机 & SSH 远程原生客户端。由 NE0RUA 基于 Kailian5922/agy-go 二次修改优化，直连官方二进制与官方 ACP 协议，零反代、零转发。',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: dsh.textTertiary,
@@ -2598,13 +2666,27 @@ class AboutPage extends ConsumerWidget {
           title: '开源与致谢',
           children: [
             const InfoRow(label: '开源协议', value: 'GNU AGPL-3.0'),
+            const InfoRow(label: '二次修改维护', value: 'NE0RUA'),
+            const InfoRow(label: '上游原项目', value: 'Kailian5922/agy-go (AGPL-3.0)'),
             const InfoRow(label: 'Linux 用户态运行时', value: 'Appine (AGPL-3.0-or-later)'),
             const InfoRow(label: 'UI 与工作区参考', value: 'DSH Go (AGPL-3.0)'),
             const InfoRow(label: '图标与等宽字体', value: 'Phosphor (MIT) · JetBrains Mono'),
             SettingsTile(
               icon: AppIcons.openLink,
               tint: SettingsHues.help,
-              title: 'GitHub 仓库',
+              title: 'GitHub 仓库（本优化版）',
+              subtitle: 'NE0RUA/agy-go',
+              onTap: () => unawaited(
+                launchUrl(
+                  Uri.parse('https://github.com/NE0RUA/agy-go'),
+                  mode: LaunchMode.externalApplication,
+                ),
+              ),
+            ),
+            SettingsTile(
+              icon: AppIcons.openExternal,
+              tint: SettingsHues.help,
+              title: '上游原项目仓库',
               subtitle: 'Kailian5922/agy-go',
               onTap: () => unawaited(
                 launchUrl(

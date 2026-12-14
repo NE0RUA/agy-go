@@ -21,6 +21,7 @@ import '../theme/theme.dart';
 import '../web/remote_control_sheet.dart';
 import '../workspace/workspace_screen.dart';
 import '../workspace/workspaces_ui.dart';
+import 'performance_page.dart';
 import 'settings_screen.dart';
 import 'slim_mode_page.dart';
 
@@ -241,6 +242,14 @@ final _catalog = <_SettingSearchEntry>[
     builder: (_) => const ShareScreen(),
   ),
   _SettingSearchEntry(
+    title: '预见式返回手势',
+    subtitle: '控制二级页面侧滑返回与系统预见式返回跟手预览开关',
+    group: '通用',
+    icon: AppIcons.back,
+    keywords: ['predictive', 'back', 'gesture', 'swipe', '预见式', '预见', '返回', '手势', '侧滑'],
+    builder: (_) => const AppearancePage(),
+  ),
+  _SettingSearchEntry(
     title: '外观、液态玻璃与壁纸',
     subtitle: '液态玻璃透镜折射、棱镜色散、浅色/深色主题、OKLCH 配色、隐藏状态栏与全局壁纸',
     group: '外观',
@@ -275,6 +284,30 @@ final _catalog = <_SettingSearchEntry>[
       '自定义主题色',
     ],
     builder: (_) => const AppearancePage(),
+  ),
+  _SettingSearchEntry(
+    title: '性能与温控（高刷 / 渐进模糊 / 降耗）',
+    subtitle: '智能 120Hz 高刷调度、MIUIX 顶部/底部渐进模糊、系统温控自适应与极光动态开关',
+    group: '外观',
+    icon: AppIcons.running,
+    keywords: [
+      'performance',
+      'thermal',
+      'hz',
+      '120hz',
+      'ltpo',
+      'blur',
+      'progressive',
+      '性能',
+      '温控',
+      '发热',
+      '卡顿',
+      '刷新率',
+      '高刷',
+      '渐进模糊',
+      '极光',
+    ],
+    builder: (_) => const PerformancePage(),
   ),
   _SettingSearchEntry(
     title: '精简模式',

@@ -94,6 +94,7 @@ object FloatingAskPlace {
 
 internal data class FloatingPalette(
     val fill: Int,
+    val blurFill: Int,
     val inputBg: Int,
     val stroke: Int,
     val ink: Int,
@@ -112,6 +113,7 @@ internal data class FloatingPalette(
             return if (night) {
                 FloatingPalette(
                     fill = Color.argb(244, 24, 27, 36),
+                    blurFill = Color.argb(196, 24, 27, 36),
                     inputBg = Color.argb(255, 36, 40, 52),
                     stroke = Color.argb(65, 255, 255, 255),
                     ink = Color.rgb(241, 245, 249),
@@ -126,6 +128,7 @@ internal data class FloatingPalette(
             } else {
                 FloatingPalette(
                     fill = Color.argb(246, 252, 253, 255),
+                    blurFill = Color.argb(210, 252, 253, 255),
                     inputBg = Color.rgb(241, 244, 249),
                     stroke = Color.argb(42, 15, 23, 42),
                     ink = Color.rgb(15, 23, 42),
@@ -283,17 +286,22 @@ internal class FloatingAskBarView(
 
     private var blocked = false
     private var sending = false
+    private val bgDrawable = GradientDrawable().apply {
+        cornerRadius = context.dpPx(18f).toFloat()
+        setColor(palette.fill)
+        setStroke(context.dpPx(1f).coerceAtLeast(1), palette.stroke)
+    }
+
+    fun setBlurBehindActive(enabled: Boolean) {
+        bgDrawable.setColor(if (enabled) palette.blurFill else palette.fill)
+    }
 
     init {
         orientation = VERTICAL
         val pad = context.dpPx(12f)
         setPadding(pad, context.dpPx(10f), pad, pad)
         elevation = context.dpPx(10f).toFloat()
-        background = GradientDrawable().apply {
-            cornerRadius = context.dpPx(18f).toFloat()
-            setColor(palette.fill)
-            setStroke(context.dpPx(1f).coerceAtLeast(1), palette.stroke)
-        }
+        background = bgDrawable
 
         val header = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -529,6 +537,11 @@ internal class FloatingBubbleView(
 ) : LinearLayout(context) {
 
     private val palette = FloatingPalette.of(context)
+    private val bgDrawable: GradientDrawable
+
+    fun setBlurBehindActive(enabled: Boolean) {
+        bgDrawable.setColor(if (enabled) palette.blurFill else palette.fill)
+    }
 
     init {
         orientation = VERTICAL
@@ -540,11 +553,12 @@ internal class FloatingBubbleView(
             isApproval -> Color.rgb(245, 158, 11)
             else -> palette.stroke
         }
-        background = GradientDrawable().apply {
+        bgDrawable = GradientDrawable().apply {
             cornerRadius = context.dpPx(16f).toFloat()
             setColor(palette.fill)
             setStroke(context.dpPx(if (isApproval) 1.5f else 1f).coerceAtLeast(1), strokeColor)
         }
+        background = bgDrawable
 
         val topRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -654,16 +668,21 @@ internal class FloatingMenuView(
 ) : LinearLayout(context) {
 
     private val palette = FloatingPalette.of(context)
+    private val bgDrawable = GradientDrawable().apply {
+        cornerRadius = context.dpPx(16f).toFloat()
+        setColor(palette.fill)
+        setStroke(context.dpPx(1f).coerceAtLeast(1), palette.stroke)
+    }
+
+    fun setBlurBehindActive(enabled: Boolean) {
+        bgDrawable.setColor(if (enabled) palette.blurFill else palette.fill)
+    }
 
     init {
         orientation = VERTICAL
         setPadding(context.dpPx(6f), context.dpPx(6f), context.dpPx(6f), context.dpPx(6f))
         elevation = context.dpPx(8f).toFloat()
-        background = GradientDrawable().apply {
-            cornerRadius = context.dpPx(16f).toFloat()
-            setColor(palette.fill)
-            setStroke(context.dpPx(1f).coerceAtLeast(1), palette.stroke)
-        }
+        background = bgDrawable
         items.forEachIndexed { idx, (label, action) ->
             val row = TextView(context).apply {
                 text = label

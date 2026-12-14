@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:acp_client/acp_client.dart';
@@ -162,7 +163,7 @@ class StarlingPetOverlay extends ConsumerStatefulWidget {
 typedef DraggableInAppPet = StarlingPetOverlay;
 
 class _StarlingPetOverlayState extends ConsumerState<StarlingPetOverlay>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   static const double _perchBottom = 96.0;
   static const double _liftFallThreshold = 28.0;
 
@@ -170,27 +171,83 @@ class _StarlingPetOverlayState extends ConsumerState<StarlingPetOverlay>
   double _bottom = _perchBottom;
   bool _facingRight = true;
 
-  // Slow parachute fall physics + tactile micro-animations.
+  // Slow parachute fall physics + tactile micro-animations + calm walk Timer.
   Ticker? _physicsTicker;
+  Timer? _walkTimer;
   Duration _lastTick = Duration.zero;
   double _fallVy = 0.0;
   bool _bouncedOnce = false;
   double _landSquash = 0.0;
   double _pokeBounce = 0.0;
+  AppLifecycleState _lifecycle = AppLifecycleState.resumed;
+  bool _tickerEnabled = true;
 
-  // Ephemeral speech micro-bubble driven by action transitions.
+  // Ephemeral speech micro-bubble driven by action transitions & one-shot Timers.
   int _lastSeenBubbleSeq = 0;
   String? _activeBubble;
-  double _bubbleRemainingSec = 0.0;
+  bool _bubbleFading = false;
+  Timer? _bubbleFadeTimer;
+  Timer? _bubbleDismissTimer;
 
   // Latest viewport metrics captured during build for physics bounds.
   double _viewportW = 390.0;
   double _petSize = 68.0;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _tickerEnabled = TickerMode.valuesOf(context).enabled;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _lifecycle = state;
+    if (state != AppLifecycleState.resumed) {
+      _stopMotion();
+    } else if (mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _physicsTicker?.dispose();
+    _walkTimer?.cancel();
+    _walkTimer = null;
+    _bubbleFadeTimer?.cancel();
+    _bubbleDismissTimer?.cancel();
     super.dispose();
+  }
+
+  void _showBubble(String text) {
+    _bubbleFadeTimer?.cancel();
+    _bubbleDismissTimer?.cancel();
+    _activeBubble = text;
+    _bubbleFading = false;
+    _bubbleFadeTimer = Timer(const Duration(milliseconds: 2450), () {
+      if (!mounted) return;
+      setState(() => _bubbleFading = true);
+    });
+    _bubbleDismissTimer = Timer(const Duration(milliseconds: 2800), () {
+      if (!mounted) return;
+      setState(() {
+        _activeBubble = null;
+        _bubbleFading = false;
+      });
+    });
+  }
+
+  void _stopMotion() {
+    _physicsTicker?.stop();
+    _walkTimer?.cancel();
+    _walkTimer = null;
   }
 
   void _syncPhysicsTicker({
@@ -198,13 +255,13 @@ class _StarlingPetOverlayState extends ConsumerState<StarlingPetOverlay>
     required bool isWalking,
     required bool isFalling,
   }) {
-    final needsTick = !reduced &&
-        (isWalking ||
-            isFalling ||
-            _landSquash > 0.001 ||
-            _pokeBounce > 0.001 ||
-            _bubbleRemainingSec > 0.001);
-    if (needsTick) {
+    if (reduced || !_tickerEnabled || _lifecycle != AppLifecycleState.resumed) {
+      _stopMotion();
+      return;
+    }
+    final needsHighRate =
+        isFalling || _landSquash > 0.001 || _pokeBounce > 0.001;
+    if (needsHighRate) {
       _physicsTicker ??= createTicker(_onPhysicsTick);
       if (!_physicsTicker!.isActive) {
         _lastTick = Duration.zero;
@@ -213,6 +270,42 @@ class _StarlingPetOverlayState extends ConsumerState<StarlingPetOverlay>
     } else {
       _physicsTicker?.stop();
     }
+
+    if (isWalking && !needsHighRate) {
+      _walkTimer ??= Timer.periodic(
+        const Duration(milliseconds: 36),
+        (_) => _onWalkStep(0.036),
+      );
+    } else if (_walkTimer != null) {
+      _walkTimer?.cancel();
+      _walkTimer = null;
+    }
+  }
+
+  void _onWalkStep(double dt) {
+    if (!mounted || _lifecycle != AppLifecycleState.resumed || !_tickerEnabled) {
+      _walkTimer?.cancel();
+      _walkTimer = null;
+      return;
+    }
+    final action = ref.read(petActionProvider);
+    if (action.effectiveMood != PetMood.walk ||
+        action.isDragging ||
+        action.isFalling) {
+      return;
+    }
+    final maxRight = math.max(12.0, _viewportW - _petSize - 12.0);
+    final dx = (_facingRight ? 1.0 : -1.0) * 34.0 * dt;
+    setState(() {
+      _right -= dx;
+      if (_right < 14.0) {
+        _right = 14.0;
+        _facingRight = false;
+      } else if (_right > maxRight) {
+        _right = maxRight;
+        _facingRight = true;
+      }
+    });
   }
 
   void _onPhysicsTick(Duration elapsed) {
@@ -228,7 +321,6 @@ class _StarlingPetOverlayState extends ConsumerState<StarlingPetOverlay>
     if (!mounted) return;
 
     final action = ref.read(petActionProvider);
-    final maxRight = math.max(12.0, _viewportW - _petSize - 12.0);
     var changed = false;
 
     // 1. Slow floaty gravity landing back to perch height
@@ -249,22 +341,9 @@ class _StarlingPetOverlayState extends ConsumerState<StarlingPetOverlay>
           ref.read(petActionProvider.notifier).finishLanding();
         }
       }
-    } else if (action.effectiveMood == PetMood.walk && !action.isDragging) {
-      // 2. Gentle horizontal stroll along bottom perch during calm idle
-      final dx = (_facingRight ? 1.0 : -1.0) * 34.0 * dt;
-      // Since `_right` is measured from the right edge, moving right decreases `_right`.
-      _right -= dx;
-      if (_right < 14.0) {
-        _right = 14.0;
-        _facingRight = false;
-      } else if (_right > maxRight) {
-        _right = maxRight;
-        _facingRight = true;
-      }
-      changed = true;
     }
 
-    // 3. Decay landing squash, poke bounce, and micro-bubble timer
+    // 2. Decay landing squash and poke bounce
     if (_landSquash > 0) {
       _landSquash = math.max(0.0, _landSquash - dt * 4.2);
       changed = true;
@@ -273,21 +352,11 @@ class _StarlingPetOverlayState extends ConsumerState<StarlingPetOverlay>
       _pokeBounce = math.max(0.0, _pokeBounce - dt * 5.0);
       changed = true;
     }
-    if (_bubbleRemainingSec > 0) {
-      _bubbleRemainingSec = math.max(0.0, _bubbleRemainingSec - dt);
-      if (_bubbleRemainingSec <= 0) {
-        _activeBubble = null;
-      }
-      changed = true;
-    }
 
     final postAction = ref.read(petActionProvider);
-    final stillNeedsTick = postAction.isFalling ||
-        (postAction.effectiveMood == PetMood.walk && !postAction.isDragging) ||
-        _landSquash > 0.001 ||
-        _pokeBounce > 0.001 ||
-        _bubbleRemainingSec > 0.001;
-    if (!stillNeedsTick) {
+    if (!postAction.isFalling &&
+        _landSquash <= 0.001 &&
+        _pokeBounce <= 0.001) {
       _physicsTicker?.stop();
     }
 
@@ -319,7 +388,7 @@ class _StarlingPetOverlayState extends ConsumerState<StarlingPetOverlay>
   Widget build(BuildContext context) {
     final settings = ref.watch(petSettingsProvider);
     if (!settings.showInApp) {
-      _physicsTicker?.stop();
+      _stopMotion();
       return const SizedBox.shrink();
     }
 
@@ -335,8 +404,7 @@ class _StarlingPetOverlayState extends ConsumerState<StarlingPetOverlay>
     if (action.bubbleSeq != _lastSeenBubbleSeq) {
       _lastSeenBubbleSeq = action.bubbleSeq;
       if (action.bubbleText != null && action.bubbleText!.isNotEmpty) {
-        _activeBubble = action.bubbleText;
-        _bubbleRemainingSec = 2.8;
+        _showBubble(action.bubbleText!);
       }
     }
 
@@ -366,13 +434,15 @@ class _StarlingPetOverlayState extends ConsumerState<StarlingPetOverlay>
             ? CrossAxisAlignment.start
             : CrossAxisAlignment.end,
         children: [
-          if (_activeBubble != null && _bubbleRemainingSec > 0)
+          if (_activeBubble != null)
             IgnorePointer(
-              child: PetMicroBubble(
-                text: _activeBubble!,
-                opacity: _bubbleRemainingSec < 0.35
-                    ? (_bubbleRemainingSec / 0.35).clamp(0.0, 1.0)
-                    : 1.0,
+              child: AnimatedOpacity(
+                opacity: _bubbleFading ? 0.0 : 1.0,
+                duration: AppMotion.of(
+                  context,
+                  const Duration(milliseconds: 320),
+                ),
+                child: PetMicroBubble(text: _activeBubble!, opacity: 1.0),
               ),
             ),
           PetGestureTarget(

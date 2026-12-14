@@ -292,6 +292,7 @@ class SessionsDrawer extends ConsumerWidget {
       motion: motion,
       tier: GlassTier.sheet,
       borderRadius: radius,
+      liveBlur: true,
       child: content,
     );
   }

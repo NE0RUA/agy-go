@@ -9,16 +9,42 @@ import 'package:material_ui/material_ui.dart';
 
 import '../common/pressable.dart';
 import 'liquid_glass.dart';
+import 'motion.dart';
 import 'shapes.dart';
 import 'surfaces.dart';
 
+final Map<int, ImageFilterConfig> _backdropFilterCache =
+    <int, ImageFilterConfig>{};
+final Map<Object, Path> _glassPathCache = <Object, Path>{};
+
+Path _cachedOuterPath(
+  ShapeBorder shape,
+  Rect rect,
+  TextDirection? textDirection,
+) {
+  final key = (shape, rect, textDirection);
+  final existing = _glassPathCache[key];
+  if (existing != null) return existing;
+  if (_glassPathCache.length >= 128) _glassPathCache.clear();
+  return _glassPathCache[key] = shape.getOuterPath(
+    rect,
+    textDirection: textDirection,
+  );
+}
+
+/// Clears cached [ImageFilterConfig] and glass outline [Path] entries on memory pressure.
+void clearGlassGeometryCaches() {
+  _backdropFilterCache.clear();
+  _glassPathCache.clear();
+}
+
 /// Optical glass surface:
-/// - In Liquid Glass mode (on Impeller): live GPU SDF lens refraction + 7-band
-///   chromatic dispersion + single-pass optical blur + vibrancy + dual-lobe 45°
-///   Fresnel specular rim + inner bevel caustic + exterior shadow.
-/// - In Frosted mode (or Skia/test fallback): Gaussian backdrop blur + vibrancy
+/// - In Frosted mode (default): grouped hardware Gaussian backdrop blur + vibrancy
 ///   color matrix + crisp specular rim + exterior shadow.
-/// - In Solid / reduced-transparency / high-contrast mode: crisp opaque fill.
+/// - In Liquid Glass mode (optional, on Impeller): live GPU SDF lens refraction +
+///   7-band chromatic dispersion + single-pass optical blur + vibrancy + dual-lobe
+///   45° Fresnel specular rim + inner bevel caustic + exterior shadow.
+/// - In Solid / reduced-transparency / high-contrast / moving mode: crisp fill.
 class GlassSurface extends StatelessWidget {
   const GlassSurface({
     super.key,
@@ -73,19 +99,19 @@ class GlassSurface extends StatelessWidget {
     final surfaces = DshSurfaces.of(context);
     final s = style ?? surfaces.glass(tier);
     final highContrast = MediaQuery.maybeHighContrastOf(context) ?? false;
+    final shaderSuspended = LiquidGlassMotionScope.isShaderSuspendedOf(context);
     final reduce = !surfaces.blurEnabled || highContrast;
-    final useBlur = !reduce && (blur ?? s.blurs);
+    final useBlur = !reduce && !shaderSuspended && (blur ?? s.blurs);
     final settleFactor = (settled ?? 1.0).clamp(0.0, 1.0);
     final fill = useBlur
         ? Color.lerp(s.fallbackFill, s.fill, settleFactor)!
-        : (reduce || s.blurs ? s.fallbackFill : s.fill);
+        : (reduce || shaderSuspended || s.blurs ? s.fallbackFill : s.fill);
     final shape = _shape;
     final textDirection = Directionality.maybeOf(context) ?? TextDirection.ltr;
     final isLiquid = surfaces.isLiquidGlass && !reduce;
     final intensity = surfaces.liquidIntensity;
 
     final effectiveOptics = s.optics;
-    final shaderSuspended = LiquidGlassMotionScope.isShaderSuspendedOf(context);
     final canRunShader =
         useBlur &&
         isLiquid &&
@@ -116,7 +142,6 @@ class GlassSurface extends StatelessWidget {
       if (shaderProvidesFill) {
         decoration = ShapeDecoration(shape: shape, color: Colors.transparent);
       } else if (isLiquid && !useBlur && s.innerGlow.a > 0) {
-        // Lightweight liquid sheen gradient for list cards/pills (zero BackdropFilter cost).
         decoration = ShapeDecoration(
           shape: shape,
           gradient: LinearGradient(
@@ -255,16 +280,22 @@ class GlassSurface extends StatelessWidget {
   }
 
   static ImageFilterConfig _filterFor(double sigma, double saturation) {
+    final key = (sigma * 10).round() * 1000 + (saturation * 100).round();
+    final existing = _backdropFilterCache[key];
+    if (existing != null) return existing;
+    if (_backdropFilterCache.length >= 64) _backdropFilterCache.clear();
     final blur = ImageFilterConfig.blur(
       sigmaX: sigma,
       sigmaY: sigma,
       bounded: true,
     );
-    if (saturation == 1) return blur;
-    return ImageFilterConfig.compose(
-      outer: ImageFilterConfig(ColorFilter.matrix(_saturate(saturation))),
-      inner: blur,
-    );
+    final config = saturation == 1
+        ? blur
+        : ImageFilterConfig.compose(
+            outer: ImageFilterConfig(ColorFilter.matrix(_saturate(saturation))),
+            inner: blur,
+          );
+    return _backdropFilterCache[key] = config;
   }
 
   static List<double> _saturate(double s) {
@@ -313,14 +344,14 @@ class _GlassEdgePainter extends CustomPainter {
     if (size.isEmpty) return;
     final rect = Offset.zero & size;
     final width = math.max(hairlineWidth, 0.5);
-    final fullPath = shape.getOuterPath(rect, textDirection: textDirection);
-    final strokePath = shape.getOuterPath(
+    final fullPath = _cachedOuterPath(shape, rect, textDirection);
+    final strokePath = _cachedOuterPath(
+      shape,
       rect.deflate(width / 2),
-      textDirection: textDirection,
+      textDirection,
     );
     final gain = intensity.clamp(0.5, 1.4);
 
-    // 1. Interior glass crown caustic glow + subtle bottom bevel thickness shadow.
     if (innerGlow.a > 0 || innerShadow.a > 0) {
       canvas.save();
       canvas.clipPath(fullPath);
@@ -357,7 +388,6 @@ class _GlassEdgePainter extends CustomPainter {
       canvas.restore();
     }
 
-    // 2. Structural hairline border.
     if (hairline.a > 0) {
       canvas.drawPath(
         strokePath,
@@ -368,13 +398,10 @@ class _GlassEdgePainter extends CustomPainter {
       );
     }
 
-    // 3. Directional Fresnel specular rim (dual-lobe 45° for Liquid Glass,
-    //    or classic top-down rim for Frosted mode).
     if (rimSecondary.a > 0) {
       final keyColor = _scaled(rim, gain);
       final bounceColor = _scaled(rimSecondary, gain);
 
-      // Top-left 45° key Fresnel specular lobe.
       canvas.drawPath(
         strokePath,
         Paint()
@@ -392,7 +419,6 @@ class _GlassEdgePainter extends CustomPainter {
           ).createShader(rect),
       );
 
-      // Bottom-right opposite bounced Fresnel specular lobe.
       canvas.drawPath(
         strokePath,
         Paint()
@@ -410,7 +436,6 @@ class _GlassEdgePainter extends CustomPainter {
           ).createShader(rect),
       );
 
-      // Subtle prismatic dispersion shimmer along opposing diagonal edges.
       if (dispersionTint.a > 0) {
         final prismA = _scaled(dispersionTint, gain);
         final prismB = Color.lerp(
@@ -489,17 +514,15 @@ class _GlassShadowPainter extends CustomPainter {
     final outside = Path()
       ..fillType = PathFillType.evenOdd
       ..addRect(rect.inflate(extent + 2))
-      ..addPath(
-        shape.getOuterPath(rect, textDirection: textDirection),
-        Offset.zero,
-      );
+      ..addPath(_cachedOuterPath(shape, rect, textDirection), Offset.zero);
     canvas.save();
     canvas.clipPath(outside);
     for (final s in shadows) {
       canvas.drawPath(
-        shape.getOuterPath(
+        _cachedOuterPath(
+          shape,
           rect.shift(s.offset).inflate(s.spreadRadius),
-          textDirection: textDirection,
+          textDirection,
         ),
         s.toPaint(),
       );
@@ -523,63 +546,144 @@ class _GlassShadowPainter extends CustomPainter {
   }
 }
 
-/// Sliding panel glass: keeps real-time translucent backdrop glass active
-/// throughout the entire slide-in / drag / slide-out transition (no solid-white
-/// flash), while disabling sampling at rest when fully closed (`motion == 0`).
+/// Sliding panel glass (matching DSH Go): suspends backdrop sampling while the
+/// panel is sliding or actively held by a drag gesture, then smoothly fades in
+/// glass sampling once settled at rest.
+///
+/// When [liveBlur] is `true` (used by sidebars), backdrop Gaussian blur becomes
+/// active immediately whenever `motion.value > 0` so the sliding panel shows
+/// real-time blurred backdrop throughout the drag/open animation, while still
+/// unmounting `BackdropFilter` at `motion.value == 0` and obeying thermal/blur
+/// policy settings.
 class SlidingGlass extends StatefulWidget {
   const SlidingGlass({
     super.key,
     required this.motion,
     required this.tier,
     required this.borderRadius,
+    this.held,
+    this.liveBlur = false,
     this.child,
   });
 
   final Animation<double> motion;
   final GlassTier tier;
   final BorderRadiusGeometry borderRadius;
+  final Animation<double>? held;
+  final bool liveBlur;
   final Widget? child;
 
   @override
   State<SlidingGlass> createState() => _SlidingGlassState();
 }
 
-class _SlidingGlassState extends State<SlidingGlass> {
-  late bool _visible = widget.motion.value > 0;
+class _SlidingGlassState extends State<SlidingGlass>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _settled = AnimationController(
+    vsync: this,
+    duration: AppMotion.glassIn,
+    value: (widget.liveBlur ? widget.motion.value > 0 : _atRest) ? 1 : 0,
+  );
+  late Listenable _motionScopeListenable = _buildMotionListenable();
+
+  Listenable _buildMotionListenable() {
+    final held = widget.held;
+    return held == null
+        ? widget.motion
+        : Listenable.merge([widget.motion, held]);
+  }
+
+  bool get _atRest =>
+      widget.motion.value >= 1 &&
+      widget.motion.status != AnimationStatus.reverse &&
+      (widget.held?.value ?? 0) == 0;
 
   @override
   void initState() {
     super.initState();
     widget.motion.addListener(_sync);
+    widget.motion.addStatusListener(_onStatus);
+    widget.held?.addListener(_sync);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
   }
 
   @override
   void didUpdateWidget(SlidingGlass old) {
     super.didUpdateWidget(old);
-    if (identical(old.motion, widget.motion)) return;
-    old.motion.removeListener(_sync);
-    widget.motion.addListener(_sync);
-    _sync();
+    final motionChanged = !identical(old.motion, widget.motion);
+    final heldChanged = !identical(old.held, widget.held);
+    if (motionChanged) {
+      old.motion.removeListener(_sync);
+      old.motion.removeStatusListener(_onStatus);
+      widget.motion.addListener(_sync);
+      widget.motion.addStatusListener(_onStatus);
+    }
+    if (heldChanged) {
+      old.held?.removeListener(_sync);
+      widget.held?.addListener(_sync);
+    }
+    if (motionChanged || heldChanged || old.liveBlur != widget.liveBlur) {
+      _motionScopeListenable = _buildMotionListenable();
+      _sync();
+    }
   }
 
   @override
   void dispose() {
     widget.motion.removeListener(_sync);
+    widget.motion.removeStatusListener(_onStatus);
+    widget.held?.removeListener(_sync);
+    _settled.dispose();
     super.dispose();
   }
 
+  void _onStatus(AnimationStatus _) => _sync();
+
   void _sync() {
-    final next = widget.motion.value > 0;
-    if (next != _visible) {
-      setState(() => _visible = next);
+    final value = widget.motion.value;
+    if (widget.liveBlur) {
+      final target = value > 0 ? 1.0 : 0.0;
+      if (_settled.value != target || _settled.isAnimating) {
+        _settled.value = target;
+      }
+      return;
+    }
+    final atRest = _atRest;
+    if (value == 0) {
+      if (_settled.value != 0) _settled.value = 0;
+    } else if (AppMotion.reduced(context)) {
+      final target = atRest ? 1.0 : 0.0;
+      if (_settled.value != target || _settled.isAnimating) {
+        _settled.value = target;
+      }
+    } else if (atRest) {
+      if (!_settled.isForwardOrCompleted) _settled.forward();
+    } else if (_settled.isForwardOrCompleted || _settled.value != 0) {
+      _settled.value = 0;
     }
   }
 
   @override
-  Widget build(BuildContext context) => GlassSurface(
-    tier: widget.tier,
-    borderRadius: widget.borderRadius,
-    settled: _visible ? 1.0 : 0.0,
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _settled,
+    builder: (context, child) {
+      final s = _settled.value;
+      return LiquidGlassMotionScope(
+        repaint: _motionScopeListenable,
+        suspendShader: s == 0,
+        child: GlassSurface(
+          tier: widget.tier,
+          borderRadius: widget.borderRadius,
+          settled: s,
+          child: child,
+        ),
+      );
+    },
     child: widget.child,
   );
 }

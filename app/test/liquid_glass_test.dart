@@ -28,7 +28,7 @@ void main() {
       expect(GlassMaterialStyle.parse('solid'), GlassMaterialStyle.solid);
       expect(
         GlassMaterialStyle.parse(null, fallbackBlur: true),
-        GlassMaterialStyle.liquid,
+        GlassMaterialStyle.frosted,
       );
       expect(
         GlassMaterialStyle.parse(null, fallbackBlur: false),
@@ -98,11 +98,11 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       final notifier = container.read(settingsProvider.notifier);
-      expect(container.read(settingsProvider).glassStyle, GlassMaterialStyle.liquid);
+      expect(container.read(settingsProvider).glassStyle, GlassMaterialStyle.frosted);
       expect(container.read(settingsProvider).glassTransparency, closeTo(1.0, 1e-6));
       expect(container.read(settingsProvider).liquidDispersion, isFalse);
       expect(container.read(settingsProvider).liquidIntensity, closeTo(0.7, 1e-6));
-      expect(container.read(settingsProvider).hideStatusBar, isTrue);
+      expect(container.read(settingsProvider).hideStatusBar, isFalse);
       expect(container.read(settingsProvider).fluidMotion, isTrue);
 
       await notifier.setGlassTransparency(0.85);
@@ -234,25 +234,29 @@ void main() {
       expect(find.byKey(const ValueKey('liquid-glass-preview')), findsOneWidget);
       expect(find.text('玻璃材质与光学（Liquid Glass）'), findsOneWidget);
       expect(find.byKey(const ValueKey('glass-transparency-slider')), findsOneWidget);
-      expect(find.text('边缘棱镜色散'), findsOneWidget);
+      // Starts in Frosted mode by default, so liquid-only dispersion toggle is collapsed.
+      expect(find.text('边缘棱镜色散'), findsNothing);
 
-      // Drag the floating preview capsule to verify gesture + repaint stability.
-      await tester.drag(find.text('拖动胶囊体验实时透镜折射'), const Offset(28, 12));
+      // Drag the floating preview capsule while visible at top of page to verify stability.
+      await tester.drag(
+        find.byKey(const ValueKey('liquid-glass-preview')),
+        const Offset(28, 12),
+      );
       await tester.pump();
 
       final stylePill = find.byType(SegmentedPill<GlassMaterialStyle>);
       expect(stylePill, findsOneWidget);
 
-      // Switch to Frosted mode — transparency slider remains, liquid-only controls collapse.
-      final frostedBtn = find.descendant(
+      // Switch to Liquid Glass mode — dispersion toggle and drag preview become active.
+      final liquidBtn = find.descendant(
         of: stylePill,
-        matching: find.text('柔雾磨砂'),
+        matching: find.text('液态玻璃'),
       );
-      await tester.ensureVisible(frostedBtn);
-      await tester.tap(frostedBtn);
+      await tester.ensureVisible(liquidBtn);
+      await tester.tap(liquidBtn);
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('glass-transparency-slider')), findsOneWidget);
-      expect(find.text('边缘棱镜色散'), findsNothing);
+      expect(find.text('边缘棱镜色散'), findsOneWidget);
 
       // Switch to Solid mode — transparency slider hides cleanly.
       final solidBtn = find.descendant(
@@ -264,16 +268,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('glass-transparency-slider')), findsNothing);
 
-      // Switch back to Liquid Glass mode.
-      final liquidBtn = find.descendant(
+      // Switch back to Frosted mode — transparency slider returns cleanly.
+      final frostedBtn = find.descendant(
         of: stylePill,
-        matching: find.text('液态玻璃'),
+        matching: find.text('柔雾磨砂'),
       );
-      await tester.ensureVisible(liquidBtn);
-      await tester.tap(liquidBtn);
+      await tester.ensureVisible(frostedBtn);
+      await tester.tap(frostedBtn);
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('glass-transparency-slider')), findsOneWidget);
-      expect(find.text('边缘棱镜色散'), findsOneWidget);
+      expect(find.text('边缘棱镜色散'), findsNothing);
     });
 
     testWidgets('HomeShell keeps home Liquid Glass active when opening sidebar', (
@@ -376,7 +380,7 @@ void main() {
       expect(settingsImages.first.opacity?.value, closeTo(0.36, 1e-6));
     });
 
-    testWidgets('SlidingGlass stays translucent while mid-slide without flashing opaque', (
+    testWidgets('SlidingGlass suspends blur mid-slide and restores backdrop filter when settled', (
       tester,
     ) async {
       final motion = ValueNotifier<double>(0.0);
@@ -401,21 +405,25 @@ void main() {
         ),
       );
 
-      // Closed (motion == 0): sampling disabled to save GPU.
-      expect(
-        tester.widget<BackdropFilter>(find.byType(BackdropFilter)).enabled,
-        isFalse,
-      );
+      // Closed (motion == 0): backdrop sampling unmounted to save GPU.
+      expect(find.byType(BackdropFilter), findsNothing);
 
-      // Mid-slide (motion == 0.35): translucent glass already active (no white flash).
+      // Mid-slide (motion == 0.35): sampling remains suspended while moving so 120Hz stays fluid.
       motion.value = 0.35;
       await tester.pump();
+      expect(find.byType(BackdropFilter), findsNothing);
+      final midGlass = tester.widget<GlassSurface>(find.byType(GlassSurface));
+      expect(midGlass.settled, equals(0.0));
+
+      // Settled at rest (motion == 1.0): backdrop blur fades smoothly in.
+      motion.value = 1.0;
+      await tester.pumpAndSettle();
       expect(
         tester.widget<BackdropFilter>(find.byType(BackdropFilter)).enabled,
         isTrue,
       );
-      final glass = tester.widget<GlassSurface>(find.byType(GlassSurface));
-      expect(glass.settled, equals(1.0));
+      final settledGlass = tester.widget<GlassSurface>(find.byType(GlassSurface));
+      expect(settledGlass.settled, equals(1.0));
     });
 
     testWidgets(

@@ -22,6 +22,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.Choreographer
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
@@ -34,6 +35,7 @@ import io.github.kailian5922.agy_go.MainActivity
 import io.github.kailian5922.agy_go.phone.AgyAccessibilityService
 import io.github.kailian5922.agy_go.phone.PhoneController
 import java.lang.ref.WeakReference
+import java.util.function.Consumer
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -79,6 +81,8 @@ class PetOverlayService : Service() {
 
     private var menuView: FloatingMenuView? = null
     private var bubbleView: FloatingBubbleView? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
+    private var menuParams: WindowManager.LayoutParams? = null
     private var dismissTargetView: DismissTargetView? = null
     private var activeBubbleKey: String? = null
     private var bubbleAutoDismiss: Runnable? = null
@@ -87,7 +91,9 @@ class PetOverlayService : Service() {
     private var dockYFraction: Float = PetOverlayMoodMachine.DEFAULT_DOCK_Y_FRACTION
     private var askDraft: String = ""
     private var longPressRunnable: Runnable? = null
-    private var glideRunnable: Runnable? = null
+    private var glideFrameCallback: Choreographer.FrameCallback? = null
+    private var blurListenerWm: WindowManager? = null
+    private var blurEnabledListener: Any? = null
     private var screenInteractive: Boolean = true
     private var powerSaveMode: Boolean = false
     private var screenReceiverRegistered: Boolean = false
@@ -189,9 +195,83 @@ class PetOverlayService : Service() {
         }
     }
 
+    private fun isCrossWindowBlurActive(wm: WindowManager? = windowManager): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || wm == null) return false
+        return runCatching { wm.isCrossWindowBlurEnabled }.getOrDefault(false)
+    }
+
+    private fun applyOverlayWindowBlur(ctx: Context, lp: WindowManager.LayoutParams, active: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (active) {
+                lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                lp.blurBehindRadius = ctx.dpPx(24f)
+            } else {
+                lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+                lp.blurBehindRadius = 0
+            }
+            return active
+        }
+        return false
+    }
+
+    private fun syncSubWindowBlur(active: Boolean) {
+        val ctx = hostContext ?: return
+        askView?.let { v ->
+            v.setBlurBehindActive(active)
+            askParams?.let { lp ->
+                applyOverlayWindowBlur(ctx, lp, active)
+                safeUpdateView(v, lp)
+            }
+        }
+        menuView?.let { v ->
+            v.setBlurBehindActive(active)
+            menuParams?.let { lp ->
+                applyOverlayWindowBlur(ctx, lp, active)
+                safeUpdateView(v, lp)
+            }
+        }
+        bubbleView?.let { v ->
+            v.setBlurBehindActive(active)
+            bubbleParams?.let { lp ->
+                applyOverlayWindowBlur(ctx, lp, active)
+                safeUpdateView(v, lp)
+            }
+        }
+    }
+
+    private fun registerCrossWindowBlurListener(wm: WindowManager) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (blurListenerWm === wm && blurEnabledListener != null) return
+        unregisterCrossWindowBlurListener()
+        val listener = Consumer<Boolean> { enabled ->
+            mainHandler.post {
+                if (!destroying) syncSubWindowBlur(enabled)
+            }
+        }
+        runCatching {
+            wm.addCrossWindowBlurEnabledListener(mainExecutor, listener)
+            blurListenerWm = wm
+            blurEnabledListener = listener
+        }
+    }
+
+    private fun unregisterCrossWindowBlurListener() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val wm = blurListenerWm
+        @Suppress("UNCHECKED_CAST")
+        val listener = blurEnabledListener as? Consumer<Boolean>
+        if (wm != null && listener != null) {
+            runCatching { wm.removeCrossWindowBlurEnabledListener(listener) }
+        }
+        blurListenerWm = null
+        blurEnabledListener = null
+    }
+
     private fun cancelEdgeGlide() {
-        glideRunnable?.let { mainHandler.removeCallbacks(it) }
-        glideRunnable = null
+        glideFrameCallback?.let {
+            runCatching { Choreographer.getInstance().removeFrameCallback(it) }
+        }
+        glideFrameCallback = null
     }
 
     private fun startEdgeGlide(
@@ -217,31 +297,30 @@ class PetOverlayService : Service() {
 
         val startMs = SystemClock.uptimeMillis()
         val durationMs = PetOverlayMoodMachine.GLIDE_DURATION_MS
-        val step = object : Runnable {
-            override fun run() {
-                if (destroying || petView !== view || petParams !== lp) {
-                    glideRunnable = null
-                    return
-                }
-                val elapsed = (SystemClock.uptimeMillis() - startMs).coerceAtLeast(0L)
-                val frac = (elapsed.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                lp.x = PetOverlayMoodMachine.interpolateCoord(startX, targetX, frac)
-                lp.y = PetOverlayMoodMachine.interpolateCoord(startY, targetY, frac)
-                safeUpdateView(view, lp)
-                if (frac < 1f) {
-                    mainHandler.postDelayed(this, 16L)
-                } else {
-                    glideRunnable = null
-                    val resumed = moodMachine.finishGlide()
-                    view.triggerLandingSquash()
-                    view.applyMoodState(resumed, moodMachine.isPrism)
-                    updateTickerState()
-                    repositionSubWindows()
-                }
+        lateinit var callback: Choreographer.FrameCallback
+        callback = Choreographer.FrameCallback {
+            if (destroying || petView !== view || petParams !== lp || glideFrameCallback !== callback) {
+                if (glideFrameCallback === callback) glideFrameCallback = null
+                return@FrameCallback
+            }
+            val elapsed = (SystemClock.uptimeMillis() - startMs).coerceAtLeast(0L)
+            val frac = (elapsed.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            lp.x = PetOverlayMoodMachine.interpolateCoord(startX, targetX, frac)
+            lp.y = PetOverlayMoodMachine.interpolateCoord(startY, targetY, frac)
+            safeUpdateView(view, lp)
+            if (frac < 1f) {
+                Choreographer.getInstance().postFrameCallback(callback)
+            } else {
+                glideFrameCallback = null
+                val resumed = moodMachine.finishGlide()
+                view.triggerLandingSquash()
+                view.applyMoodState(resumed, moodMachine.isPrism)
+                updateTickerState()
+                repositionSubWindows()
             }
         }
-        glideRunnable = step
-        mainHandler.post(step)
+        glideFrameCallback = callback
+        Choreographer.getInstance().postFrameCallback(callback)
     }
 
     private fun syncOrbSizeIfNeeded() {
@@ -483,6 +562,7 @@ class PetOverlayService : Service() {
             null
         }
         windowManager = wm
+        registerCrossWindowBlurListener(wm)
 
         moodMachine.updateBaseMood(currentMood)
         moodMachine.updateAppearance(isPrism = currentIsPrism, sizeDp = currentSizeDp)
@@ -767,6 +847,8 @@ class PetOverlayService : Service() {
             x = pos.x
             y = pos.y
         }
+        val blurActive = applyOverlayWindowBlur(ctx, lp, isCrossWindowBlurActive(wm))
+        view.setBlurBehindActive(blurActive)
 
         try {
             wm.addView(view, lp)
@@ -975,15 +1057,19 @@ class PetOverlayService : Service() {
             x = pos.x
             y = pos.y
         }
+        val blurActive = applyOverlayWindowBlur(ctx, lp, isCrossWindowBlurActive(wm))
+        view.setBlurBehindActive(blurActive)
         try {
             wm.addView(view, lp)
             menuView = view
+            menuParams = lp
         } catch (_: Throwable) {}
     }
 
     private fun dismissMenu(immediate: Boolean = false) {
         menuView?.let { v -> safeRemoveView(v, immediate) }
         menuView = null
+        menuParams = null
     }
 
     // ---- Approval & Reply Bubbles ---------------------------------------------------------------
@@ -1116,9 +1202,12 @@ class PetOverlayService : Service() {
             x = pos.x
             y = pos.y
         }
+        val blurActive = applyOverlayWindowBlur(ctx, lp, isCrossWindowBlurActive(wm))
+        view.setBlurBehindActive(blurActive)
         try {
             wm.addView(view, lp)
             bubbleView = view
+            bubbleParams = lp
             activeBubbleKey = key
             if (autoDismissMs != null) {
                 val r = Runnable {
@@ -1135,6 +1224,7 @@ class PetOverlayService : Service() {
         bubbleAutoDismiss = null
         bubbleView?.let { v -> safeRemoveView(v, immediate) }
         bubbleView = null
+        bubbleParams = null
         activeBubbleKey = null
     }
 
@@ -1233,6 +1323,7 @@ class PetOverlayService : Service() {
     }
 
     private fun removeAllWindows(immediate: Boolean = false) {
+        unregisterCrossWindowBlurListener()
         mainHandler.removeCallbacks(ticker)
         cancelEdgeGlide()
         moodMachine.cancelTransient()

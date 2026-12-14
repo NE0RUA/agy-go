@@ -449,10 +449,12 @@ class _BackGestureState extends State<_BackGesture> with WidgetsBindingObserver,
 
   /// The start we must balance until commit/cancel hands it back to the route.
   NavigatorState? _gestureNavigator;
+  bool _predictiveBackEnabled = true;
 
   PageRoute<dynamic> get _route => widget.route;
 
-  bool get _canGesture => _gestureNavigator == null && _route.isCurrent && _route.popGestureEnabled;
+  bool get _canGesture =>
+      _predictiveBackEnabled && _gestureNavigator == null && _route.isCurrent && _route.popGestureEnabled;
 
   @override
   void initState() {
@@ -465,6 +467,12 @@ class _BackGestureState extends State<_BackGesture> with WidgetsBindingObserver,
       // Off screen: the rest of the spring has nothing to show, so don't wait.
       if (_settle.value == 0 && _settle.isAnimating) _settle.stop();
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _predictiveBackEnabled = AppMotion.predictiveBack(context);
   }
 
   @override
@@ -588,6 +596,9 @@ class _BackGestureState extends State<_BackGesture> with WidgetsBindingObserver,
 
   @override
   Widget build(BuildContext context) {
+    if (!_predictiveBackEnabled) {
+      return widget.child;
+    }
     final inset = MediaQuery.paddingOf(context);
     final edge = _edge + (Directionality.of(context) == TextDirection.rtl ? inset.right : inset.left);
     return Stack(

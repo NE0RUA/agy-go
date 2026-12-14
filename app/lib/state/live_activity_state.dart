@@ -3,6 +3,7 @@
 // Adapted from DSH Go (AGPL-3.0) — see THIRD_PARTY_NOTICES.md.
 
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:acp_client/acp_client.dart';
 import 'package:flutter/foundation.dart';
@@ -31,6 +32,14 @@ class LiveActivityPayload {
     required this.accentColor,
     this.sinceMs,
     this.sessionId,
+    this.detailText,
+    this.approvalKind,
+    this.requestId,
+    this.allowOptionId,
+    this.denyOptionId,
+    this.canReply = false,
+    this.replyHint,
+    this.canStop = false,
   });
 
   final LiveActivityKind kind;
@@ -41,6 +50,14 @@ class LiveActivityPayload {
   final int accentColor;
   final int? sinceMs;
   final String? sessionId;
+  final String? detailText;
+  final String? approvalKind;
+  final String? requestId;
+  final String? allowOptionId;
+  final String? denyOptionId;
+  final bool canReply;
+  final String? replyHint;
+  final bool canStop;
 
   Map<String, Object?> toMap() => {
     'kind': kind.name,
@@ -51,6 +68,14 @@ class LiveActivityPayload {
     'accentColor': accentColor,
     if (sinceMs != null) 'sinceMs': sinceMs,
     if (sessionId != null) 'sessionId': sessionId,
+    if (detailText != null) 'detailText': detailText,
+    if (approvalKind != null) 'approvalKind': approvalKind,
+    if (requestId != null) 'requestId': requestId,
+    if (allowOptionId != null) 'allowOptionId': allowOptionId,
+    if (denyOptionId != null) 'denyOptionId': denyOptionId,
+    if (canReply) 'canReply': true,
+    if (replyHint != null) 'replyHint': replyHint,
+    if (canStop) 'canStop': true,
   };
 
   @override
@@ -63,7 +88,15 @@ class LiveActivityPayload {
       other.publicText == publicText &&
       other.accentColor == accentColor &&
       other.sinceMs == sinceMs &&
-      other.sessionId == sessionId;
+      other.sessionId == sessionId &&
+      other.detailText == detailText &&
+      other.approvalKind == approvalKind &&
+      other.requestId == requestId &&
+      other.allowOptionId == allowOptionId &&
+      other.denyOptionId == denyOptionId &&
+      other.canReply == canReply &&
+      other.replyHint == replyHint &&
+      other.canStop == canStop;
 
   @override
   int get hashCode => Object.hash(
@@ -75,6 +108,14 @@ class LiveActivityPayload {
     accentColor,
     sinceMs,
     sessionId,
+    detailText,
+    approvalKind,
+    requestId,
+    allowOptionId,
+    denyOptionId,
+    canReply,
+    replyHint,
+    canStop,
   );
 }
 
@@ -140,7 +181,24 @@ class LiveActivityChannel {
     this._channel = const MethodChannel('agy/system'),
   ]);
 
+  static const _actionsEventChannel = EventChannel('agy/live_actions');
+
   final MethodChannel _channel;
+
+  Stream<Map<String, Object?>> get liveActionsStream {
+    if (kIsWeb || Platform.environment.containsKey('FLUTTER_TEST')) {
+      return const Stream<Map<String, Object?>>.empty();
+    }
+    return _actionsEventChannel
+        .receiveBroadcastStream()
+        .where((v) => v is Map)
+        .map(
+          (v) => {
+            for (final entry in (v as Map).entries)
+              if (entry.key is String) entry.key as String: entry.value,
+          },
+        );
+  }
 
   Future<void> push(LiveActivityPush data) async {
     try {
@@ -192,6 +250,19 @@ class LiveActivityChannel {
   Future<bool> preview({required int accentColor}) async {
     try {
       return await _channel.invokeMethod<bool>('previewLiveActivity', {
+            'accentColor': accentColor,
+          }) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> previewApproval({required int accentColor}) async {
+    try {
+      return await _channel.invokeMethod<bool>('previewLiveApproval', {
             'accentColor': accentColor,
           }) ??
           false;
@@ -314,6 +385,11 @@ LiveActivityPayload? deriveLiveActivity({
         : (approval.reason.trim().isNotEmpty
               ? approval.reason.trim()
               : approval.tool);
+    final expanded = <String>[
+      if (approval.tool.trim().isNotEmpty) '工具：${approval.tool.trim()}',
+      if (approval.summary.trim().isNotEmpty) '操作：${approval.summary.trim()}',
+      if (approval.reason.trim().isNotEmpty) '原因：${approval.reason.trim()}',
+    ].join('\n');
     return LiveActivityPayload(
       kind: LiveActivityKind.waiting,
       title: '手机操控等待确认',
@@ -323,16 +399,37 @@ LiveActivityPayload? deriveLiveActivity({
       accentColor: accentColor,
       sinceMs: chat.turnStartedAt?.millisecondsSinceEpoch,
       sessionId: chat.sessionId,
+      detailText: expanded.isNotEmpty ? expanded : detail,
+      approvalKind: 'phone_approval',
+      requestId: approval.id,
+      canReply: false,
+      canStop: false,
     );
   }
 
   // 2. Agent tool / command permission approval (foreground session).
   if (chat.pendingPermissions.isNotEmpty) {
-    final tc = chat.pendingPermissions.first.request.toolCall;
+    final req = chat.pendingPermissions.first.request;
+    final tc = req.toolCall;
     final summary = formatNativeToolLiveStatus(
       tc,
       workspaceCwd: chat.sessionCwd,
     );
+    final rawDetail = formatToolInputDetails(
+      tc,
+      workspaceCwd: chat.sessionCwd,
+    );
+    final fullSummary = formatToolSummary(
+      tc,
+      compact: false,
+      workspaceCwd: chat.sessionCwd,
+    );
+    final detailBuf = <String>[
+      if (fullSummary.isNotEmpty) fullSummary else if (summary.isNotEmpty) summary,
+      if (rawDetail != null && rawDetail.isNotEmpty) rawDetail,
+    ].join('\n');
+    final allowOpt = req.options.where((o) => o.kind.isAllow).firstOrNull;
+    final denyOpt = req.options.where((o) => !o.kind.isAllow).firstOrNull;
     return LiveActivityPayload(
       kind: LiveActivityKind.waiting,
       title: cleanTitle,
@@ -342,6 +439,13 @@ LiveActivityPayload? deriveLiveActivity({
       accentColor: accentColor,
       sinceMs: chat.turnStartedAt?.millisecondsSinceEpoch,
       sessionId: chat.sessionId,
+      detailText: detailBuf.isNotEmpty ? detailBuf : '等待审批确认',
+      approvalKind: 'agent_permission',
+      requestId: tc.toolCallId,
+      allowOptionId: allowOpt?.optionId,
+      denyOptionId: denyOpt?.optionId,
+      canReply: true,
+      replyHint: '补充说明或直接指导模型…',
     );
   }
 
@@ -363,6 +467,11 @@ LiveActivityPayload? deriveLiveActivity({
       accentColor: accentColor,
       sinceMs: bgApproval.turnStartedAt?.millisecondsSinceEpoch,
       sessionId: bgApproval.sessionId,
+      detailText: (detail != null && detail.isNotEmpty) ? detail : '后台对话等待审批确认',
+      approvalKind: 'agent_permission',
+      requestId: '',
+      canReply: true,
+      replyHint: '补充说明或直接指导模型…',
     );
   }
 
@@ -436,6 +545,9 @@ LiveActivityPayload? deriveLiveActivity({
       accentColor: accentColor,
       sinceMs: chat.turnStartedAt?.millisecondsSinceEpoch,
       sessionId: chat.sessionId,
+      canStop: !chat.isStopping,
+      canReply: true,
+      replyHint: '插话引导或排队发送…',
     );
   }
 
@@ -479,6 +591,9 @@ LiveActivityPayload? deriveLiveActivity({
         accentColor: accentColor,
         sinceMs: firstSummary?.turnStartedAt?.millisecondsSinceEpoch,
         sessionId: firstId,
+        canStop: true,
+        canReply: true,
+        replyHint: '插话引导或排队发送…',
       );
     }
 
@@ -543,16 +658,98 @@ LiveActivityPayload? deriveLiveActivity({
 }
 
 final liveActivityPushProvider = Provider<LiveActivityPush>((ref) {
-  final settings = ref.watch(settingsProvider);
-  final enabled = settings.liveActivityEnabled;
-  if (!enabled) {
+  final settingsView = ref.watch(
+    settingsProvider.select(
+      (s) => (
+        enabled: s.liveActivityEnabled,
+        accent: s.accent,
+        notifyComplete: s.notifyOnTurnComplete,
+      ),
+    ),
+  );
+  if (!settingsView.enabled) {
     return const LiveActivityPush(enabled: false);
   }
-  final chat = ref.watch(chatProvider);
-  final phone = ref.watch(phoneControlProvider);
-  final sessions = ref.watch(sessionsProvider);
+
+  // Watch ONLY non-streaming-text status slices so plain markdown token streaming
+  // does not re-evaluate LiveActivity derivation or copy state on every batch.
+  ref.watch(
+    chatProvider.select((c) {
+      final last = c.transcript.items.isNotEmpty
+          ? c.transcript.items.last
+          : null;
+      final assistant = last is AssistantTranscriptItem ? last : null;
+      final activeToolSig = assistant == null
+          ? ''
+          : assistant.toolCalls
+              .where((t) => t.status.isActive)
+              .map((t) => '${t.toolCallId}:${t.status.name}:${t.title}')
+              .join('|');
+      final thoughtHeadline = c.livePhase == TurnLivePhase.thinking
+          ? latestAssistantThoughtHeadline(assistant)
+          : null;
+      final activePlan = c.transcript.plan
+          .where((p) => p.isInProgress)
+          .firstOrNull
+          ?.content;
+      final bgPerm = c.backgroundSummaries.values
+          .where((s) => s.hasPendingPermission)
+          .firstOrNull;
+      final bgFirstId = c.backgroundRunningIds.isNotEmpty
+          ? c.backgroundRunningIds.first
+          : null;
+      final bgSummary = bgFirstId == null
+          ? null
+          : c.backgroundSummaries[bgFirstId];
+      return (
+        sessionId: c.sessionId,
+        sessionCwd: c.sessionCwd,
+        title: c.transcript.title,
+        isBusy: c.isBusy,
+        isStopping: c.isStopping,
+        livePhase: c.livePhase,
+        liveStatusLabel: c.liveStatusLabel,
+        turnStartedAt: c.turnStartedAt,
+        error: c.error,
+        retry: c.activeRetry?.summary,
+        permId: c.pendingPermissions.firstOrNull?.request.toolCall.toolCallId,
+        permCount: c.pendingPermissions.length,
+        activeToolSig: activeToolSig,
+        thoughtHeadline: thoughtHeadline,
+        activePlan: activePlan,
+        bgCount: c.backgroundRunningIds.length,
+        bgFirstId: bgFirstId,
+        bgSummary: bgSummary,
+        bgPermSid: bgPerm?.sessionId,
+        bgPermLabel: bgPerm?.pendingPermissionLabel,
+      );
+    }),
+  );
+  ref.watch(
+    phoneControlProvider.select(
+      (p) => (
+        firstId: p.pendingApprovals.firstOrNull?.id,
+        count: p.pendingApprovals.length,
+      ),
+    ),
+  );
+  ref.watch(
+    sessionsProvider.select((s) {
+      final cur = s.currentSession;
+      return (
+        curId: cur?.sessionId,
+        curTitle: cur == null ? null : s.displayTitle(cur),
+        count: s.sessions.length,
+      );
+    }),
+  );
   final foreground = ref.watch(appForegroundProvider);
   final ending = ref.watch(_liveEndingProvider);
+
+  final settings = ref.read(settingsProvider);
+  final chat = ref.read(chatProvider);
+  final phone = ref.read(phoneControlProvider);
+  final sessions = ref.read(sessionsProvider);
 
   final currentSession = sessions.currentSession;
   final title = chat.transcript.title?.trim().isNotEmpty == true
@@ -678,12 +875,101 @@ final liveActivityBridgeProvider = Provider<void>((ref) {
     }
   });
 
+  // Handle bidirectional interactions from HyperOS Super Island & Live Updates.
+  final actionSub = channel.liveActionsStream.listen(
+    (event) {
+      final action = event['action'] as String?;
+      final sessionId = event['sessionId'] as String?;
+      final toolCallId = (event['toolCallId'] as String?) ?? '';
+      final optionId = event['optionId'] as String?;
+      final text = (event['text'] as String?) ?? '';
+      final chat = ref.read(chatProvider.notifier);
+      switch (action) {
+        case 'approve':
+          chat.respondToLivePermission(
+            sessionId: sessionId,
+            toolCallId: toolCallId,
+            approve: true,
+            optionId: optionId,
+          );
+        case 'deny':
+          chat.respondToLivePermission(
+            sessionId: sessionId,
+            toolCallId: toolCallId,
+            approve: false,
+            optionId: optionId,
+          );
+        case 'stop':
+          unawaited(chat.stopFromLiveActivity(sessionId: sessionId));
+        case 'reply':
+          if (toolCallId.isNotEmpty) {
+            final resolved = chat.respondToLivePermission(
+              sessionId: sessionId,
+              toolCallId: toolCallId,
+              approve: true,
+              replyText: text,
+            );
+            if (!resolved) {
+              chat.handleLiveReply(sessionId: sessionId, text: text);
+            }
+          } else {
+            chat.handleLiveReply(sessionId: sessionId, text: text);
+          }
+      }
+    },
+    onError: (Object _) {},
+  );
+
+  // Coalesce routine `running` updates (>= 600ms) while flushing waiting/ending immediately.
+  const minRunningGap = Duration(milliseconds: 600);
+  DateTime? lastPushAt;
+  Timer? throttleTimer;
+  LiveActivityPush? pendingPush;
+
+  void dispatchPush(LiveActivityPush next) {
+    lastPushAt = DateTime.now();
+    unawaited(channel.push(next));
+  }
+
+  ref.onDispose(() {
+    unawaited(actionSub.cancel().catchError((Object _) {}));
+    throttleTimer?.cancel();
+  });
+
   // Push deduplicated payloads to native LiveActivity.
   ref.listen<LiveActivityPush>(
     liveActivityPushProvider,
     (prev, next) {
       if (prev == next) return;
-      unawaited(channel.push(next));
+      final isRoutineRunning =
+          next.enabled && next.activity?.kind == LiveActivityKind.running;
+      if (!isRoutineRunning) {
+        throttleTimer?.cancel();
+        throttleTimer = null;
+        pendingPush = null;
+        dispatchPush(next);
+        return;
+      }
+      final now = DateTime.now();
+      final elapsed = lastPushAt == null
+          ? minRunningGap
+          : now.difference(lastPushAt!);
+      if (elapsed >= minRunningGap) {
+        throttleTimer?.cancel();
+        throttleTimer = null;
+        pendingPush = null;
+        dispatchPush(next);
+        return;
+      }
+      pendingPush = next;
+      throttleTimer ??= Timer(minRunningGap - elapsed, () {
+        throttleTimer = null;
+        final queued = pendingPush;
+        pendingPush = null;
+        if (queued != null && ref.mounted) {
+          dispatchPush(queued);
+        }
+      });
     },
     fireImmediately: true,
   );

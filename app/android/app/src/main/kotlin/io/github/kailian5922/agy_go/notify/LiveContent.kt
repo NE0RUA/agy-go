@@ -24,6 +24,22 @@ data class LiveContent(
     val sessionId: String? = null,
     /** Optional override timeout (used for explicit 10-second test previews). */
     val timeoutMs: Long? = null,
+    /** Full expanded description shown in expanded Super Island / BigText notification. */
+    val detailText: String? = null,
+    /** Approval category: `"agent_permission"`, `"phone_approval"`, or `"preview_approval"`. */
+    val approvalKind: String? = null,
+    /** Correlation ID (`toolCallId` for ACP permissions or Phone `approval.id`). */
+    val requestId: String? = null,
+    /** Preferred ACP permission optionId when user approves inline from the island. */
+    val allowOptionId: String? = null,
+    /** Preferred ACP permission optionId when user denies inline from the island. */
+    val denyOptionId: String? = null,
+    /** Whether an inline RemoteInput quick-reply action should be attached. */
+    val canReply: Boolean = false,
+    /** Placeholder hint shown inside the inline RemoteInput field. */
+    val replyHint: String? = null,
+    /** Whether a "停止" button should be attached during active running state. */
+    val canStop: Boolean = false,
 ) {
     enum class Kind(val wire: String) {
         PHONE("phone"),
@@ -53,6 +69,7 @@ data class LiveContent(
     companion object {
         const val TITLE_MAX = 80
         const val TEXT_MAX = 160
+        const val DETAIL_MAX = 600
         /** Android 16 shows up to ~7-12 characters cleanly inside a status-bar capsule chip. */
         const val CHIP_MAX = 12
 
@@ -73,6 +90,14 @@ data class LiveContent(
                 accentColor = (m["accentColor"] as? Number)?.toInt(),
                 sessionId = str("sessionId", 200),
                 timeoutMs = (m["timeoutMs"] as? Number)?.toLong()?.takeIf { it > 0L },
+                detailText = str("detailText", DETAIL_MAX),
+                approvalKind = str("approvalKind", 40),
+                requestId = str("requestId", 160),
+                allowOptionId = str("allowOptionId", 120),
+                denyOptionId = str("denyOptionId", 120),
+                canReply = m["canReply"] == true,
+                replyHint = str("replyHint", 60),
+                canStop = m["canStop"] == true,
             )
         }
     }

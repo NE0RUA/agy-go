@@ -1,6 +1,8 @@
 package io.github.kailian5922.agy_go.runtime
 
 import android.content.Context
+import android.os.Build
+import android.os.FileObserver
 import io.github.kailian5922.agy_go.storage.SafBridgeServer
 import io.github.kailian5922.agy_go.storage.SafMountStore
 import org.json.JSONObject
@@ -111,7 +113,6 @@ class AgyProcess(
         installer.ensureDirectories()
         AgyAuthHelper.applySettings(installer.homeDir, authConfig, executionPolicy)
         PhoneStorage.syncShortcuts(installer.homeDir, installer.prootRootfsDir, phoneStorageMounted)
-        GuestWorkspaceSetup.syncCliPluginBinaries(installer.homeDir)
         GuestWorkspaceSetup.writeInstructions(
             homeDir = installer.homeDir,
             workspaceDir = installer.workspaceDir,
@@ -149,7 +150,6 @@ class AgyProcess(
                 env["XDG_CONFIG_HOME"] = File(installer.homeDir, ".config").absolutePath
                 env["XDG_CACHE_HOME"] = File(installer.homeDir, ".cache").absolutePath
                 env["XDG_DATA_HOME"] = File(installer.homeDir, ".local/share").absolutePath
-                env["ANTIGRAVITY_APP_DATA_DIR"] = File(installer.homeDir, ".gemini/antigravity-cli").absolutePath
                 env["TERM"] = "xterm-256color"
                 env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
                 val loopbackBypass = mergeNoProxy(env["NO_PROXY"] ?: env["no_proxy"])
@@ -159,9 +159,7 @@ class AgyProcess(
                     env["AGY_PHONE_STORAGE"] = if (activeBackend.isLinuxContainer) PhoneStorage.GUEST_PATH else PhoneStorage.hostRoot()
                 }
                 val currentPath = env["PATH"] ?: "/system/bin:/system/xbin"
-                val cliPluginBinDir = File(installer.homeDir, ".gemini/antigravity-cli/bin").absolutePath
-                val legacyPluginBinDir = File(installer.homeDir, ".gemini/antigravity/bin").absolutePath
-                env["PATH"] = "${installer.binDir.absolutePath}:$cliPluginBinDir:$legacyPluginBinDir:$currentPath"
+                env["PATH"] = "${installer.binDir.absolutePath}:$currentPath"
                 if (activeBackend == RuntimeBackend.APPINE &&
                     safBridgePort != null &&
                     safBridgePort > 0 &&
@@ -503,11 +501,13 @@ class AgyProcess(
     }
 
     private fun tailAcpLogFile(logFile: File, proc: Process) {
+        runCatching {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+        }
         var offset = 0L
         val lineBuf = ByteArrayOutputStream(512)
         val readBuf = ByteArray(32768)
         var lineTruncated = false
-        var idleTicks = 0
 
         fun drainOnce(): Boolean {
             var readAny = false
@@ -551,27 +551,61 @@ class AgyProcess(
                     }
                 }
             } catch (_: Exception) {
-                // File may be mid-rotation or temporarily unreadable; retry next tick.
+                // File may be mid-rotation or temporarily unreadable; retry on next event.
             }
             return readAny
         }
 
-        while (!stopping && proc.isAlive) {
-            if (drainOnce()) {
-                idleTicks = 0
-            } else {
-                idleTicks = (idleTicks + 1).coerceAtMost(6)
+        val parentDir = logFile.parentFile
+        val targetName = logFile.name
+        val wakeSignal = Object()
+        val hasEvent = java.util.concurrent.atomic.AtomicBoolean(false)
+        val eventMask = FileObserver.MODIFY or FileObserver.CREATE or FileObserver.MOVED_TO
+        val onFsEvent: (Int, String?) -> Unit = { _, path ->
+            if (path == null || path == targetName) {
+                hasEvent.set(true)
+                synchronized(wakeSignal) {
+                    wakeSignal.notifyAll()
+                }
             }
-            val sleepMs = when {
-                idleTicks <= 2 -> LOG_TAIL_POLL_MS
-                idleTicks <= 4 -> 1000L
-                else -> 2000L
+        }
+        val observer: FileObserver? = if (parentDir != null) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    object : FileObserver(parentDir, eventMask) {
+                        override fun onEvent(event: Int, path: String?) = onFsEvent(event, path)
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    object : FileObserver(parentDir.absolutePath, eventMask) {
+                        override fun onEvent(event: Int, path: String?) = onFsEvent(event, path)
+                    }
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        try {
+            observer?.startWatching()
+            while (!stopping && proc.isAlive) {
+                hasEvent.set(false)
+                if (drainOnce()) {
+                    continue
+                }
+                if (hasEvent.get()) continue
+                synchronized(wakeSignal) {
+                    if (!hasEvent.get() && !stopping && proc.isAlive) {
+                        try {
+                            wakeSignal.wait(if (observer != null) 2_500L else LOG_TAIL_POLL_MS)
+                        } catch (_: InterruptedException) {
+                            return
+                        }
+                    }
+                }
             }
-            try {
-                Thread.sleep(sleepMs)
-            } catch (_: InterruptedException) {
-                break
-            }
+        } finally {
+            runCatching { observer?.stopWatching() }
         }
         // Final drain pass so last crash/fatal log lines are not dropped on process exit.
         drainOnce()
@@ -769,15 +803,13 @@ class AgyProcess(
                 add("TERM=xterm-256color")
                 add("LANG=C.UTF-8")
                 add("SHELL=$guestShell")
-                add("TMPDIR=/root/.cache/tmp")
                 add("XDG_CONFIG_HOME=/root/.config")
                 add("XDG_CACHE_HOME=/root/.cache")
                 add("XDG_DATA_HOME=/root/.local/share")
-                add("ANTIGRAVITY_APP_DATA_DIR=/root/.gemini/antigravity-cli")
                 add("AGY_CLI_DISABLE_AUTO_UPDATE=true")
                 add("NO_PROXY=127.0.0.1,localhost,::1")
                 add("no_proxy=127.0.0.1,localhost,::1")
-                add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/bin:/root/.gemini/antigravity-cli/bin:/root/.gemini/antigravity/bin")
+                add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/bin")
                 if (caBundleExists) {
                     add("SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt")
                 }

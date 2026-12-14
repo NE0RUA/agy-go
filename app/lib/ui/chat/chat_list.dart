@@ -80,7 +80,7 @@ class ChatList extends ConsumerWidget {
   final void Function(String prompt) onPickSuggestion;
   final void Function(String text) onEditDraft;
   final double bottomInset;
-  final GlobalKey Function(String itemId)? itemKeyFor;
+  final GlobalKey? Function(String itemId)? itemKeyFor;
   final String? highlightedItemId;
 
   @override
@@ -252,36 +252,41 @@ class ChatList extends ConsumerWidget {
         final item = items[index];
         final isHighlighted = highlightedItemId == item.id;
         final scheme = Theme.of(context).colorScheme;
+        final body = switch (item) {
+          UserTranscriptItem() => _UserBubble(
+            item: item,
+            onQuote: (t) => ref.read(chatProvider.notifier).setQuote(t),
+            onEdit: onEditDraft,
+          ),
+          AssistantTranscriptItem() => _AssistantTurnView(
+            item: item,
+            onQuote: (t) => ref.read(chatProvider.notifier).setQuote(t),
+            onFillDraft: onEditDraft,
+          ),
+        };
+        final row = isHighlighted
+            ? AnimatedContainer(
+                duration: AppMotion.of(context, AppMotion.standard),
+                margin: const EdgeInsets.only(bottom: 18),
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: scheme.primary.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: body,
+              )
+            : Padding(
+                padding: const EdgeInsets.only(bottom: 18),
+                child: body,
+              );
         return Center(
           key: itemKeyFor?.call(item.id) ?? ValueKey(item.id),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: AppSpace.readingWidth),
-            child: AnimatedContainer(
-              duration: AppMotion.of(context, AppMotion.standard),
-              margin: const EdgeInsets.only(bottom: 18),
-              padding: isHighlighted ? const EdgeInsets.all(6) : EdgeInsets.zero,
-              decoration: isHighlighted
-                  ? BoxDecoration(
-                      color: scheme.primary.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: scheme.primary.withValues(alpha: 0.35),
-                      ),
-                    )
-                  : null,
-              child: switch (item) {
-                UserTranscriptItem() => _UserBubble(
-                  item: item,
-                  onQuote: (t) => ref.read(chatProvider.notifier).setQuote(t),
-                  onEdit: onEditDraft,
-                ),
-                AssistantTranscriptItem() => _AssistantTurnView(
-                  item: item,
-                  onQuote: (t) => ref.read(chatProvider.notifier).setQuote(t),
-                  onFillDraft: onEditDraft,
-                ),
-              },
-            ),
+            child: RepaintBoundary(child: row),
           ),
         );
       },
@@ -1152,6 +1157,7 @@ class _AssistantTurnViewState extends ConsumerState<_AssistantTurnView> {
               workspaceCwd: workspaceCwd,
             ),
             onFillDraft: widget.onFillDraft,
+            streaming: item.isStreaming,
           ),
           if (item.isStreaming) ...[
             const Padding(

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'performance/performance_state.dart';
 import 'runtime/runtime_models.dart';
 import 'state/chat_state.dart';
 import 'state/connection_state.dart';
@@ -158,6 +159,7 @@ class AgyGoApp extends ConsumerStatefulWidget {
 class _AgyGoAppState extends ConsumerState<AgyGoApp>
     with WidgetsBindingObserver {
   static const _systemChannel = _appSystemChannel;
+  static const _nativeAppChannel = MethodChannel('agy/app');
 
   AppAccent? _accent;
   GlassMaterialStyle? _glassStyle;
@@ -168,8 +170,9 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
   bool? _fluid;
   bool? _hideStatusBar;
   bool? _keepScreenOn;
-  late ThemeData _light;
-  late ThemeData _dark;
+  bool? _isDarkBars;
+  ThemeData? _light;
+  ThemeData? _dark;
   bool _settled = false;
   final _layersKey = GlobalKey(debugLabel: 'agy app layers');
 
@@ -217,6 +220,29 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
   @override
   void didChangeAccessibilityFeatures() => setState(() {});
 
+  @override
+  void didChangePlatformBrightness() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    super.didHaveMemoryPressure();
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    clearGlassGeometryCaches();
+  }
+
+  void _syncSystemBarBrightness(bool isDark) {
+    if (_isDarkBars == isDark) return;
+    _isDarkBars = isDark;
+    unawaited(
+      _nativeAppChannel
+          .invokeMethod<bool>('setSystemBarBrightness', {'dark': isDark})
+          .catchError((_) => false),
+    );
+  }
+
   void _syncStatusBar(bool hide) {
     if (_hideStatusBar == hide) return;
     _hideStatusBar = hide;
@@ -246,6 +272,7 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
   bool _animateThemeChange = true;
 
   void _ensureThemes({
+    required Brightness activeBrightness,
     required AppAccent accent,
     required GlassMaterialStyle glassStyle,
     required double glassTransparency,
@@ -254,47 +281,54 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
     required bool instantPages,
     required bool fluid,
   }) {
-    if (accent == _accent &&
-        glassStyle == _glassStyle &&
-        glassTransparency == _glassTransparency &&
-        liquidDispersion == _liquidDispersion &&
-        liquidIntensity == _liquidIntensity &&
-        instantPages == _instantPages &&
-        fluid == _fluid) {
-      return;
+    final configChanged =
+        accent != _accent ||
+        glassStyle != _glassStyle ||
+        glassTransparency != _glassTransparency ||
+        liquidDispersion != _liquidDispersion ||
+        liquidIntensity != _liquidIntensity ||
+        instantPages != _instantPages ||
+        fluid != _fluid;
+    if (configChanged) {
+      // Continuous slider tweaks (transparency / intensity) should apply immediately
+      // in 1 frame instead of restarting a 240ms full-app ThemeData.lerp rebuild storm.
+      final discreteChanged =
+          _accent == null || accent != _accent || glassStyle != _glassStyle;
+      _animateThemeChange = discreteChanged;
+      _accent = accent;
+      _glassStyle = glassStyle;
+      _glassTransparency = glassTransparency;
+      _liquidDispersion = liquidDispersion;
+      _liquidIntensity = liquidIntensity;
+      _instantPages = instantPages;
+      _fluid = fluid;
+      _light = null;
+      _dark = null;
     }
-    // Continuous slider tweaks (transparency / intensity) should apply immediately
-    // in 1 frame instead of restarting a 240ms full-app ThemeData.lerp rebuild storm.
-    final discreteChanged =
-        _accent == null || accent != _accent || glassStyle != _glassStyle;
-    _animateThemeChange = discreteChanged;
-    _accent = accent;
-    _glassStyle = glassStyle;
-    _glassTransparency = glassTransparency;
-    _liquidDispersion = liquidDispersion;
-    _liquidIntensity = liquidIntensity;
-    _instantPages = instantPages;
-    _fluid = fluid;
-    _light = buildLightTheme(
-      accent: accent,
-      glassStyle: glassStyle,
-      glassTransparency: glassTransparency,
-      liquidDispersion: liquidDispersion,
-      liquidIntensity: liquidIntensity,
-      glyphLocale: const Locale('zh', 'CN'),
-      instantPages: instantPages,
-      fluid: fluid,
-    );
-    _dark = buildDarkTheme(
-      accent: accent,
-      glassStyle: glassStyle,
-      glassTransparency: glassTransparency,
-      liquidDispersion: liquidDispersion,
-      liquidIntensity: liquidIntensity,
-      glyphLocale: const Locale('zh', 'CN'),
-      instantPages: instantPages,
-      fluid: fluid,
-    );
+
+    if (activeBrightness == Brightness.dark) {
+      _dark ??= buildDarkTheme(
+        accent: accent,
+        glassStyle: glassStyle,
+        glassTransparency: glassTransparency,
+        liquidDispersion: liquidDispersion,
+        liquidIntensity: liquidIntensity,
+        glyphLocale: const Locale('zh', 'CN'),
+        instantPages: instantPages,
+        fluid: fluid,
+      );
+    } else {
+      _light ??= buildLightTheme(
+        accent: accent,
+        glassStyle: glassStyle,
+        glassTransparency: glassTransparency,
+        liquidDispersion: liquidDispersion,
+        liquidIntensity: liquidIntensity,
+        glyphLocale: const Locale('zh', 'CN'),
+        instantPages: instantPages,
+        fluid: fluid,
+      );
+    }
   }
 
   @override
@@ -303,64 +337,115 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
     ref.watch(petOverlayBridgeProvider);
     ref.watch(backgroundKeepAliveBridgeProvider);
     ref.watch(autoShizukuKeepAliveBridgeProvider);
-    final settings = ref.watch(settingsProvider);
+    final themeMode = ref.watch(settingsProvider.select((s) => s.themeMode));
+    final hideStatusBar = ref.watch(
+      settingsProvider.select((s) => s.hideStatusBar),
+    );
+    final keepScreenOn = ref.watch(
+      settingsProvider.select((s) => s.keepScreenOnWhileRunning),
+    );
+    final accentId = ref.watch(settingsProvider.select((s) => s.accent));
+    final customAccentColor = ref.watch(
+      settingsProvider.select((s) => s.customAccentColor),
+    );
+    final wallpaperDynamicColor = ref.watch(
+      settingsProvider.select((s) => s.wallpaperDynamicColor),
+    );
+    final rawGlassStyle = ref.watch(
+      settingsProvider.select((s) => s.glassStyle),
+    );
+    final glassTransparency = ref.watch(
+      settingsProvider.select((s) => s.glassTransparency),
+    );
+    final liquidDispersion = ref.watch(
+      settingsProvider.select((s) => s.liquidDispersion),
+    );
+    final liquidIntensity = ref.watch(
+      settingsProvider.select((s) => s.liquidIntensity),
+    );
+    final settingFluidMotion = ref.watch(
+      settingsProvider.select((s) => s.fluidMotion),
+    );
+    final predictiveBack = ref.watch(
+      settingsProvider.select((s) => s.predictiveBack),
+    );
+    final loaded = ref.watch(settingsProvider.select((s) => s.loaded));
+    final locale = ref.watch(settingsProvider.select((s) => s.locale));
+    final wallpaperPath = ref.watch(
+      settingsProvider.select((s) => s.wallpaperPath),
+    );
+    final wallpaperOpacity = ref.watch(
+      settingsProvider.select((s) => s.wallpaperOpacity),
+    );
+    final perfDefaults = ref.watch(performanceDefaultsProvider);
+
     final foreground = ref.watch(appForegroundProvider);
     final chatBusy = ref.watch(
       chatProvider.select((c) => c.hasAnyRunningSession),
     );
-    final reduced = WidgetsBinding
-        .instance
-        .platformDispatcher
-        .accessibilityFeatures
-        .disableAnimations;
-    final fluid = settings.fluidMotion && !reduced;
+    final platformDispatcher = WidgetsBinding.instance.platformDispatcher;
+    final reduced =
+        platformDispatcher.accessibilityFeatures.disableAnimations ||
+        perfDefaults.reduceMotion;
+    final fluid = !reduced && settingFluidMotion && perfDefaults.fluidMotion;
+    FrameClock.instance.enabled = fluid;
 
-    _syncStatusBar(settings.hideStatusBar);
-    _syncKeepScreenOn(
-      settings.keepScreenOnWhileRunning && foreground && chatBusy,
-    );
+    final effectiveGlassStyle =
+        !perfDefaults.blur ? GlassMaterialStyle.solid : rawGlassStyle;
+    final activeBrightness = switch (themeMode) {
+      ThemeMode.light => Brightness.light,
+      ThemeMode.dark => Brightness.dark,
+      ThemeMode.system => platformDispatcher.platformBrightness,
+    };
+
+    _syncStatusBar(hideStatusBar);
+    _syncSystemBarBrightness(activeBrightness == Brightness.dark);
+    _syncKeepScreenOn(keepScreenOn && foreground && chatBusy);
     _ensureThemes(
-      accent: settings.customAccentColor != null
+      activeBrightness: activeBrightness,
+      accent: customAccentColor != null
           ? AppAccent.fromSeedColor(
-              Color(settings.customAccentColor!),
-              id: settings.wallpaperDynamicColor ? 'wallpaper' : 'custom',
-              label: settings.wallpaperDynamicColor ? '壁纸取色' : '自定义',
-              labelEn: settings.wallpaperDynamicColor ? 'Wallpaper' : 'Custom',
+              Color(customAccentColor),
+              id: wallpaperDynamicColor ? 'wallpaper' : 'custom',
+              label: wallpaperDynamicColor ? '壁纸取色' : '自定义',
+              labelEn: wallpaperDynamicColor ? 'Wallpaper' : 'Custom',
             )
-          : AppAccent.fromId(settings.accent),
-      glassStyle: settings.glassStyle,
-      glassTransparency: settings.glassTransparency,
-      liquidDispersion: settings.liquidDispersion,
-      liquidIntensity: settings.liquidIntensity,
+          : AppAccent.fromId(accentId),
+      glassStyle: effectiveGlassStyle,
+      glassTransparency: glassTransparency,
+      liquidDispersion: liquidDispersion,
+      liquidIntensity: liquidIntensity,
       instantPages: reduced,
       fluid: fluid,
     );
 
-    if (settings.loaded && !_settled) {
+    if (loaded && !_settled) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _settled = true);
     }
 
     return MaterialApp(
       title: 'AGY Go',
       debugShowCheckedModeBanner: false,
-      theme: _light,
-      darkTheme: _dark,
-      themeMode: settings.themeMode,
+      theme: _light ?? _dark!,
+      darkTheme: _dark ?? _light!,
+      themeMode: themeMode,
       themeAnimationStyle: _settled && !reduced && _animateThemeChange
           ? const AnimationStyle(
               duration: AppMotion.standard,
               curve: AppMotion.std,
             )
           : const AnimationStyle(duration: Duration.zero),
-      locale: settings.locale ?? const Locale('zh', 'CN'),
+      locale: locale ?? const Locale('zh', 'CN'),
       supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       builder: (context, child) => AppWallpaperScope(
-        path: settings.wallpaperPath,
-        opacity: settings.wallpaperOpacity,
+        path: wallpaperPath,
+        opacity: wallpaperOpacity,
         child: AppMotionScope(
           key: _layersKey,
           fluid: fluid,
+          progressiveBlur: perfDefaults.progressiveBlur,
+          predictiveBack: predictiveBack,
           child: MirroredSideInsets(child: child!),
         ),
       ),

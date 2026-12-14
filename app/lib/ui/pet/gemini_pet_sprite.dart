@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -91,18 +90,23 @@ class GeminiPixelSprite extends StatefulWidget {
 }
 
 class _GeminiPixelSpriteState extends State<GeminiPixelSprite>
-    with SingleTickerProviderStateMixin {
-  Ticker? _ticker;
-  Duration _lastElapsed = Duration.zero;
+    with WidgetsBindingObserver {
+  Timer? _frameTimer;
+  DateTime? _lastStepAt;
   double _frameAccumMs = 0;
   int _seqIndex = 0;
   double _elapsedSec = 0;
   double _morphFlash = 0;
   ui.Image? _atlas;
 
+  bool _reducedMotion = false;
+  bool _tickerEnabled = true;
+  AppLifecycleState _lifecycle = AppLifecycleState.resumed;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _atlas = GeminiPetAtlasCache.peek(isPrism: widget.isPrism);
     unawaited(_ensureAtlasLoaded(widget.isPrism));
   }
@@ -110,7 +114,9 @@ class _GeminiPixelSpriteState extends State<GeminiPixelSprite>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _syncTicker(AppMotion.reduced(context));
+    _reducedMotion = AppMotion.reduced(context);
+    _tickerEnabled = TickerMode.valuesOf(context).enabled;
+    _syncTimer();
   }
 
   @override
@@ -128,7 +134,13 @@ class _GeminiPixelSpriteState extends State<GeminiPixelSprite>
       }
       unawaited(_ensureAtlasLoaded(widget.isPrism));
     }
-    _syncTicker(AppMotion.reduced(context));
+    _syncTimer();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _lifecycle = state;
+    _syncTimer();
   }
 
   Future<void> _ensureAtlasLoaded(bool isPrism) async {
@@ -139,29 +151,58 @@ class _GeminiPixelSpriteState extends State<GeminiPixelSprite>
     }
   }
 
-  void _syncTicker(bool reduced) {
-    if (reduced) {
-      _ticker?.stop();
-      return;
+  Duration? get _desiredInterval {
+    if (_reducedMotion ||
+        !_tickerEnabled ||
+        _lifecycle != AppLifecycleState.resumed) {
+      return null;
     }
-    _ticker ??= createTicker(_onTick);
-    if (!_ticker!.isActive) {
-      _lastElapsed = Duration.zero;
-      _ticker!.start();
+    if (_morphFlash > 0) {
+      return const Duration(milliseconds: 40);
     }
+    final seq = widget.mood.frameSequence;
+    if (seq.length > 1) {
+      final ms = widget.isPrism
+          ? math.min(widget.mood.frameMs, 140)
+          : math.max(90, widget.mood.frameMs);
+      return Duration(milliseconds: ms);
+    }
+    if (widget.isPrism) {
+      return const Duration(milliseconds: 180);
+    }
+    return null;
   }
 
-  void _onTick(Duration elapsed) {
-    if (_lastElapsed == Duration.zero) {
-      _lastElapsed = elapsed;
+  void _syncTimer([Duration? forceInterval]) {
+    final next = forceInterval ?? _desiredInterval;
+    if (next == null) {
+      _frameTimer?.cancel();
+      _frameTimer = null;
+      _lastStepAt = null;
       return;
     }
-    final dtSec =
-        ((elapsed - _lastElapsed).inMicroseconds / 1000000.0).clamp(0.0, 0.1);
-    _lastElapsed = elapsed;
-    _elapsedSec += dtSec;
+    // Always re-schedule cleanly so mood/morph cadence switches take effect immediately.
+    _frameTimer?.cancel();
+    _lastStepAt = DateTime.now();
+    _frameTimer = Timer.periodic(next, (_) => _onStep());
+  }
+
+  void _onStep() {
+    if (!mounted || _desiredInterval == null) {
+      _syncTimer();
+      return;
+    }
+    final now = DateTime.now();
+    final prev = _lastStepAt ?? now;
+    _lastStepAt = now;
+    final dtSec = (now.difference(prev).inMicroseconds / 1000000.0).clamp(
+      0.0,
+      0.25,
+    );
+    _elapsedSec = (_elapsedSec + dtSec) % 6283.185307;
 
     var dirty = widget.isPrism;
+    final hadFlash = _morphFlash > 0;
     if (_morphFlash > 0) {
       _morphFlash = math.max(0.0, _morphFlash - dtSec * 2.4);
       dirty = true;
@@ -179,6 +220,9 @@ class _GeminiPixelSpriteState extends State<GeminiPixelSprite>
       }
     }
 
+    if (hadFlash && _morphFlash <= 0) {
+      _syncTimer();
+    }
     if (dirty && mounted) {
       setState(() {});
     }
@@ -186,7 +230,9 @@ class _GeminiPixelSpriteState extends State<GeminiPixelSprite>
 
   @override
   void dispose() {
-    _ticker?.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    _frameTimer?.cancel();
+    _frameTimer = null;
     super.dispose();
   }
 

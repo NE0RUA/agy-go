@@ -13,7 +13,6 @@ import '../ui/chat/tool_format.dart';
 import 'agy_config_state.dart';
 import 'connection_state.dart';
 import 'drawer_view_state.dart';
-import 'mcp_oauth_client.dart';
 import 'phone_state.dart';
 import 'runtime_state.dart';
 import 'sessions_state.dart';
@@ -365,12 +364,16 @@ class ChatController extends Notifier<ChatState> {
   static const _maxTurnEvents = 16;
   static const _maxTurnLogs = 16;
   static const _maxParkedSessions = 12;
+  static const _streamBatchWindow = Duration(milliseconds: 32);
+  static const _streamBatchMaxSize = 32;
 
   StreamSubscription<AcpSessionNotification>? _updateSub;
   StreamSubscription<PendingPermission>? _permSub;
   StreamSubscription<AcpRawNotification>? _otherNotifSub;
   StreamSubscription<String>? _stderrSub;
   Timer? _speedDecayTimer;
+  Timer? _streamBatchTimer;
+  final Map<String, List<AcpSessionUpdate>> _pendingStreamUpdates = {};
   HostConnection? _activeConn;
 
   /// Tracks the session ID currently owned by this controller so self-originated
@@ -613,6 +616,7 @@ class ChatController extends Notifier<ChatState> {
   }
 
   void _clearAllParkedSessions() {
+    _cancelStreamBatchTimer();
     for (final entry in _parkedSessions.values) {
       for (final p in entry.snapshot.pendingPermissions) {
         p.cancel();
@@ -679,50 +683,16 @@ class ChatController extends Notifier<ChatState> {
     return servers;
   }
 
-  Future<void> _ensureFreshMcpOAuthTokens(HostConnection conn) async {
-    if (!conn.isLocal) return;
-    final home = ref.read(localRuntimeProvider).status.homePath ?? '';
-    if (home.trim().isEmpty) return;
-    final cfg = ref.read(agyConfigProvider);
-    final mcpPath = cfg.globalConfigJsonPath.isNotEmpty
-        ? cfg.globalConfigJsonPath.replaceFirst(
-            RegExp(r'config\.json$'),
-            'mcp_config.json',
-          )
-        : '${home.trim()}/.gemini/config/mcp_config.json';
-    try {
-      final refreshed = await refreshExpiredMcpOAuthTokens(
-        homePath: home,
-        globalMcpConfigPath: mcpPath,
-      ).timeout(const Duration(seconds: 6), onTimeout: () => 0);
-      if (refreshed > 0 && ref.mounted) {
-        await ref.read(agyConfigProvider.notifier).refresh();
-      }
-    } catch (_) {}
-  }
-
   static String _mcpSignature(List<AcpMcpServerConfig> servers) {
     if (servers.isEmpty) return '';
     return servers
         .map((s) => switch (s) {
-              HttpMcpServerConfig(
-                :final name,
-                :final transportType,
-                :final url,
-                :final headers,
-              ) =>
-                '$transportType:$name:$url:${_headerFingerprint(headers)}',
+              HttpMcpServerConfig(:final name, :final transportType, :final url) =>
+                '$transportType:$name:$url',
               StdioMcpServerConfig(:final name, :final command, :final args) =>
                 'stdio:$name:$command:${args.join(",")}',
             })
         .join('|');
-  }
-
-  static String _headerFingerprint(Map<String, String> headers) {
-    if (headers.isEmpty) return '';
-    final keys = headers.keys.toList()..sort();
-    final canonical = keys.map((k) => '$k=${headers[k] ?? ''}').join('&');
-    return base64UrlNoPad(sha256Bytes(utf8.encode(canonical))).substring(0, 12);
   }
 
   static bool _sameStringList(List<String> a, List<String> b) {
@@ -744,6 +714,7 @@ class ChatController extends Notifier<ChatState> {
     _otherNotifSub?.cancel();
     _stderrSub?.cancel();
     _stopSpeedDecayTimer();
+    _cancelStreamBatchTimer();
     _updateSub = null;
     _permSub = null;
     _otherNotifSub = null;
@@ -762,6 +733,7 @@ class ChatController extends Notifier<ChatState> {
 
     ref.onDispose(() {
       _stopSpeedDecayTimer();
+      _cancelStreamBatchTimer();
       // Do NOT read `state` inside Riverpod onDispose (forbidden by Riverpod 3).
       // Active connection teardown cancels live AcpClient pending permissions;
       // cancel any parked background sessions' pending permissions directly.
@@ -1063,6 +1035,7 @@ class ChatController extends Notifier<ChatState> {
 
     // Park the currently visible conversation so any running turn continues
     // uninterrupted in the background instead of being torn down.
+    _flushAllStreamBatches();
     _stopSpeedDecayTimer();
     _parkActiveSession();
     _pendingNewSessionKey = null;
@@ -1260,10 +1233,6 @@ class ChatController extends Notifier<ChatState> {
     final myDraftGen = ++_draftGen;
     state = state.copyWith(isPreparingModels: true, clearModelError: true);
     try {
-      await _ensureFreshMcpOAuthTokens(conn);
-      if (!ref.mounted || _activeConn != conn || _draftGen != myDraftGen) {
-        return ref.mounted ? state.sessionId : null;
-      }
       final mcpServers = _sessionMcpServers(conn);
       final mcpSig = _mcpSignature(mcpServers);
       final handle = await conn.client.newSession(
@@ -1427,8 +1396,6 @@ class ChatController extends Notifier<ChatState> {
     String cwd,
     int gen,
   ) async {
-    await _ensureFreshMcpOAuthTokens(conn);
-    if (!ref.mounted || _loadGeneration != gen) return;
     final mcpServers = _sessionMcpServers(conn);
     try {
       final AcpSessionHandle handle;
@@ -1905,14 +1872,6 @@ class ChatController extends Notifier<ChatState> {
           }
         }
 
-        await _ensureFreshMcpOAuthTokens(conn);
-        final refreshPendingKey = pendingKey;
-        if (!ref.mounted ||
-            _activeConn != conn ||
-            (refreshPendingKey != null &&
-                _turnGenOf(refreshPendingKey) != pendingGen)) {
-          return;
-        }
         final currentMcpServers = _sessionMcpServers(conn);
         final currentMcpSig = _mcpSignature(currentMcpServers);
         final stillOwningForegroundBeforeCreate =
@@ -2215,6 +2174,7 @@ class ChatController extends Notifier<ChatState> {
           _turnGenOf(sid) != myGen) {
         return;
       }
+      _flushStreamBatch(sid);
 
       final metrics = _speedTrackers[sid]?.finalize(usage: result.usage);
       _speedTrackers.remove(sid);
@@ -2308,6 +2268,7 @@ class ChatController extends Notifier<ChatState> {
       if (!ref.mounted || _activeConn != conn || _turnGenOf(sid) != myGen) {
         return;
       }
+      _flushStreamBatch(sid);
       _speedTrackers.remove(sid);
       if (state.sessionId == sid) _stopSpeedDecayTimer();
       _updateSessionState(
@@ -2332,6 +2293,7 @@ class ChatController extends Notifier<ChatState> {
       if (!ref.mounted || _activeConn != conn || _turnGenOf(sid) != myGen) {
         return;
       }
+      _flushStreamBatch(sid);
       _speedTrackers.remove(sid);
       if (state.sessionId == sid) _stopSpeedDecayTimer();
       _updateSessionState(
@@ -2505,6 +2467,7 @@ class ChatController extends Notifier<ChatState> {
   /// streaming cursor/pending tool calls, and flushes ACP `session/cancel`,
   /// while leaving any parked background conversations completely untouched.
   Future<void> cancel() async {
+    _flushAllStreamBatches();
     _stopSpeedDecayTimer();
     final sid = state.sessionId;
     if (sid != null && sid.isNotEmpty) {
@@ -2705,6 +2668,252 @@ class ChatController extends Notifier<ChatState> {
     }
   }
 
+  void _cancelStreamBatchTimer() {
+    _streamBatchTimer?.cancel();
+    _streamBatchTimer = null;
+    _pendingStreamUpdates.clear();
+  }
+
+  void _ensureStreamBatchTimer() {
+    if (_streamBatchTimer?.isActive == true) return;
+    _streamBatchTimer = Timer(_streamBatchWindow, () {
+      _streamBatchTimer = null;
+      _flushAllStreamBatches();
+    });
+  }
+
+  void _flushAllStreamBatches() {
+    _streamBatchTimer?.cancel();
+    _streamBatchTimer = null;
+    if (_pendingStreamUpdates.isEmpty) return;
+    for (final sid in _pendingStreamUpdates.keys.toList(growable: false)) {
+      _flushStreamBatch(sid);
+    }
+  }
+
+  void _flushStreamBatch(String sid) {
+    final batch = _pendingStreamUpdates.remove(sid);
+    if (batch == null || batch.isEmpty || !ref.mounted) return;
+    final current = _sessionStateOf(sid);
+    if (current == null) return;
+
+    final now = DateTime.now();
+    var addedAnswerChars = 0;
+    var addedThoughtChars = 0;
+    final speedBuffer = StringBuffer();
+    var nextPhase = current.livePhase;
+    var nextStatusLabel = current.liveStatusLabel;
+    var statusChanged = false;
+    final recoveredFromRetry = current.activeRetry != null;
+
+    for (final update in batch) {
+      switch (update) {
+        case AgentMessageChunkUpdate(:final content):
+          if (content case AcpTextBlock(:final text)) {
+            addedAnswerChars += text.length;
+            if (text.isNotEmpty) speedBuffer.write(text);
+          }
+          nextPhase = TurnLivePhase.responding;
+          nextStatusLabel = null;
+          statusChanged = true;
+        case AgentThoughtChunkUpdate(:final content):
+          if (content case AcpTextBlock(:final text)) {
+            addedThoughtChars += text.length;
+            if (text.isNotEmpty) speedBuffer.write(text);
+          }
+          nextPhase = TurnLivePhase.thinking;
+          nextStatusLabel = null;
+          statusChanged = true;
+        default:
+          break;
+      }
+    }
+
+    final nextTranscript = current.transcript.applyUpdates(
+      batch,
+      now: now,
+      markStreaming: !current.isLoadingSession,
+    );
+
+    var nextLiveTps = current.liveTokensPerSecond;
+    var nextEstTokens = current.estimatedTurnTokens;
+    final streamedText = speedBuffer.toString();
+    if (current.isSending && streamedText.isNotEmpty) {
+      final tracker = _speedTrackerOf(sid);
+      tracker.recordChunk(streamedText, now);
+      nextLiveTps = tracker.liveTokensPerSecond(now);
+      nextEstTokens = tracker.totalEstimatedTokens.round();
+    }
+
+    var nextEvents = current.turnEvents;
+    if (current.isSending && recoveredFromRetry) {
+      nextEvents = _appendTurnEvent(
+        nextEvents,
+        TurnActivityLogEntry(timestamp: now, label: '网络已恢复，继续输出'),
+      );
+    } else if (current.isSending &&
+        current.thoughtChars == 0 &&
+        addedThoughtChars > 0) {
+      nextEvents = _appendTurnEvent(
+        nextEvents,
+        TurnActivityLogEntry(timestamp: now, label: '开始接收模型思考'),
+      );
+    } else if (current.isSending &&
+        current.answerChars == 0 &&
+        addedAnswerChars > 0) {
+      nextEvents = _appendTurnEvent(
+        nextEvents,
+        TurnActivityLogEntry(timestamp: now, label: '开始生成正文回复'),
+      );
+    }
+
+    final addedChars = addedAnswerChars + addedThoughtChars;
+    final isPureTextDelta =
+        !recoveredFromRetry &&
+        current.livePhase == nextPhase &&
+        current.liveStatusLabel == nextStatusLabel;
+
+    _updateSessionState(
+      sid,
+      (cur) => cur.copyWith(
+        transcript: nextTranscript,
+        turnChars: cur.turnChars + addedChars,
+        thoughtChars: cur.thoughtChars + addedThoughtChars,
+        answerChars: cur.answerChars + addedAnswerChars,
+        liveTokensPerSecond: cur.isSending ? () => nextLiveTps : null,
+        estimatedTurnTokens: cur.isSending ? nextEstTokens : null,
+        lastActivityAt: cur.isSending ? () => now : null,
+        livePhase: cur.isSending ? nextPhase : null,
+        liveStatusLabel: (cur.isSending && statusChanged)
+            ? () => nextStatusLabel
+            : null,
+        activeRetry: recoveredFromRetry ? () => null : null,
+        turnEvents: nextEvents,
+      ),
+      syncBackground: !isPureTextDelta,
+    );
+
+    if (state.sessionId == sid && current.isSending) {
+      if (nextLiveTps != null) {
+        _ensureSpeedDecayTimer();
+      } else {
+        _stopSpeedDecayTimer();
+      }
+    }
+  }
+
+  /// Resolves a pending ACP permission request triggered from the HyperOS Super Island
+  /// or Android Live Update notification, optionally sending follow-up user instructions.
+  bool respondToLivePermission({
+    String? sessionId,
+    required String toolCallId,
+    required bool approve,
+    String? optionId,
+    String? replyText,
+  }) {
+    final targetSid = sessionId ?? state.sessionId ?? state.backgroundPendingPermissionIds.firstOrNull;
+    PendingPermission? matched;
+    if (targetSid != null && targetSid.isNotEmpty) {
+      _flushStreamBatch(targetSid);
+      final target = _sessionStateOf(targetSid);
+      if (target != null && target.pendingPermissions.isNotEmpty) {
+        matched = target.pendingPermissions
+            .where((p) => p.request.toolCall.toolCallId == toolCallId)
+            .firstOrNull ??
+            target.pendingPermissions.first;
+      }
+    }
+    if (matched == null && state.pendingPermissions.isNotEmpty) {
+      matched = state.pendingPermissions
+          .where((p) => p.request.toolCall.toolCallId == toolCallId)
+          .firstOrNull ??
+          state.pendingPermissions.first;
+    }
+
+    var resolved = false;
+    if (matched != null) {
+      String? pickedOption = optionId;
+      if (pickedOption == null ||
+          !matched.request.options.any((o) => o.optionId == pickedOption)) {
+        pickedOption = matched.request.options
+            .where((o) => approve ? o.kind.isAllow : !o.kind.isAllow)
+            .firstOrNull
+            ?.optionId;
+      }
+      respondPermission(matched, approve ? pickedOption : pickedOption);
+      resolved = true;
+    }
+
+    final cleanReply = replyText?.trim();
+    if (cleanReply != null && cleanReply.isNotEmpty) {
+      handleLiveReply(sessionId: targetSid, text: cleanReply);
+      return true;
+    }
+    return resolved;
+  }
+
+  /// Stops the active foreground turn (or a specific running session) from Live Activity.
+  Future<void> stopFromLiveActivity({String? sessionId}) async {
+    if (sessionId == null || sessionId.isEmpty || sessionId == state.sessionId) {
+      await cancel();
+      return;
+    }
+    _flushStreamBatch(sessionId);
+    final parked = _parkedSessions[sessionId];
+    if (parked == null) return;
+    _bumpTurnGen(sessionId);
+    _speedTrackers.remove(sessionId);
+    for (final p in parked.snapshot.pendingPermissions) {
+      p.cancel();
+    }
+    _updateSessionState(
+      sessionId,
+      (cur) => cur.copyWith(
+        transcript: cur.transcript.finishTurn(AcpStopReason.cancelled),
+        pendingPermissions: const [],
+        isSending: false,
+        isStopping: false,
+        turnStartedAt: () => null,
+        lastActivityAt: () => null,
+        livePhase: TurnLivePhase.waiting,
+        liveStatusLabel: () => null,
+        liveTokensPerSecond: () => null,
+        activeRetry: () => null,
+      ),
+    );
+    final conn = _activeConn;
+    if (conn != null) {
+      await conn.client
+          .cancel(sessionId)
+          .timeout(const Duration(seconds: 2), onTimeout: () {})
+          .catchError((_) {});
+    }
+  }
+
+  /// Sends a quick reply typed inside the HyperOS Super Island / Live notification.
+  void handleLiveReply({String? sessionId, required String text}) {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+    if (sessionId != null &&
+        sessionId.isNotEmpty &&
+        sessionId != state.sessionId) {
+      final hasSession = ref
+          .read(sessionsProvider)
+          .sessions
+          .any((s) => s.sessionId == sessionId);
+      if (hasSession) {
+        ref.read(sessionsProvider.notifier).selectSession(sessionId);
+        Future<void>.microtask(() {
+          if (ref.mounted) {
+            unawaited(send(clean, includeComposerExtras: false));
+          }
+        });
+        return;
+      }
+    }
+    unawaited(send(clean, includeComposerExtras: false));
+  }
+
   void _onUpdate(AcpSessionNotification notification) {
     if (!ref.mounted) return;
     final notifSid = notification.sessionId;
@@ -2752,6 +2961,30 @@ class ChatController extends Notifier<ChatState> {
           );
       if (!isMetadata && !isKnownToolPatch) return;
     }
+
+    // Batch high-frequency streaming text/thought chunks over a 32ms (~30fps)
+    // window so per-token RPC frames never trigger per-token Flutter widget rebuilds.
+    if ((update is AgentMessageChunkUpdate ||
+            update is AgentThoughtChunkUpdate) &&
+        current.isSending &&
+        !current.isLoadingSession &&
+        current.activeRetry == null) {
+      final queue = _pendingStreamUpdates.putIfAbsent(
+        notifSid,
+        () => <AcpSessionUpdate>[],
+      );
+      queue.add(update);
+      if (queue.length >= _streamBatchMaxSize) {
+        _flushStreamBatch(notifSid);
+      } else {
+        _ensureStreamBatchTimer();
+      }
+      return;
+    }
+
+    // Flush any buffered text chunks first so structural events (tools, plans,
+    // status changes, etc.) strictly observe prior text in order.
+    _flushStreamBatch(notifSid);
 
     final now = DateTime.now();
     var addedAnswerChars = 0;
@@ -3203,6 +3436,7 @@ class ChatController extends Notifier<ChatState> {
       return;
     }
     final reqSid = pending.request.sessionId;
+    _flushStreamBatch(reqSid);
     final target = _sessionStateOf(reqSid);
     if (target == null) {
       // Fail closed immediately instead of leaving `agy acp` permanently deadlocked

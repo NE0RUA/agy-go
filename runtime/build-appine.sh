@@ -74,24 +74,45 @@ done
 
 prepare_patched_source() {
   local submodule_dir="${REPO_ROOT}/${APPINE_SUBMODULE_PATH}"
-  if [[ ! -f "${submodule_dir}/Cargo.toml" ]]; then
+  local source_dir=""
+  local actual_commit=""
+
+  if [[ -f "${submodule_dir}/Cargo.toml" ]]; then
+    source_dir="${submodule_dir}"
+  elif git -C "${REPO_ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     echo "==> Initializing git submodule ${APPINE_SUBMODULE_PATH}..."
-    git -C "${REPO_ROOT}" submodule update --init --depth 1 "${APPINE_SUBMODULE_PATH}"
+    if git -C "${REPO_ROOT}" submodule update --init --depth 1 "${APPINE_SUBMODULE_PATH}" && [[ -f "${submodule_dir}/Cargo.toml" ]]; then
+      source_dir="${submodule_dir}"
+    fi
   fi
 
-  local actual_commit
-  actual_commit="$(git -C "${submodule_dir}" rev-parse HEAD)"
-  if [[ "${ALLOW_UNPINNED}" -eq 0 && "${actual_commit}" != "${APPINE_COMMIT}" ]]; then
-    echo "error: ${APPINE_SUBMODULE_PATH} is at ${actual_commit}, expected pinned ${APPINE_COMMIT}" >&2
-    echo "hint: run ./runtime/upgrade-appine.sh ${actual_commit} or pass --allow-unpinned" >&2
-    exit 1
-  fi
+  if [[ -n "${source_dir}" ]]; then
+    actual_commit="$(git -C "${source_dir}" rev-parse HEAD)"
+    if [[ "${ALLOW_UNPINNED}" -eq 0 && "${actual_commit}" != "${APPINE_COMMIT}" ]]; then
+      echo "error: ${APPINE_SUBMODULE_PATH} is at ${actual_commit}, expected pinned ${APPINE_COMMIT}" >&2
+      echo "hint: run ./runtime/upgrade-appine.sh ${actual_commit} or pass --allow-unpinned" >&2
+      exit 1
+    fi
 
-  echo "==> Preparing clean Appine work copy at ${WORK_SRC} (${actual_commit:0:12})..."
-  rm -rf "${WORK_SRC}"
-  mkdir -p "$(dirname "${WORK_SRC}")"
-  git clone --quiet --no-hardlinks "${submodule_dir}" "${WORK_SRC}"
-  git -C "${WORK_SRC}" checkout --quiet --detach "${actual_commit}"
+    echo "==> Preparing clean Appine work copy at ${WORK_SRC} (${actual_commit:0:12})..."
+    rm -rf "${WORK_SRC}"
+    mkdir -p "$(dirname "${WORK_SRC}")"
+    git clone --quiet --no-hardlinks "${source_dir}" "${WORK_SRC}"
+    git -C "${WORK_SRC}" checkout --quiet --detach "${actual_commit}"
+  else
+    echo "==> Submodule ${APPINE_SUBMODULE_PATH} unavailable; cloning ${APPINE_REPO} (${APPINE_COMMIT:0:12})..."
+    rm -rf "${WORK_SRC}"
+    mkdir -p "${WORK_SRC}"
+    git -C "${WORK_SRC}" init --quiet
+    git -C "${WORK_SRC}" remote add origin "${APPINE_REPO}"
+    git -C "${WORK_SRC}" fetch --depth 1 origin "${APPINE_COMMIT}"
+    git -C "${WORK_SRC}" checkout --quiet --detach FETCH_HEAD
+    actual_commit="$(git -C "${WORK_SRC}" rev-parse HEAD)"
+    if [[ "${ALLOW_UNPINNED}" -eq 0 && "${actual_commit}" != "${APPINE_COMMIT}" ]]; then
+      echo "error: fetched Appine commit ${actual_commit}, expected pinned ${APPINE_COMMIT}" >&2
+      exit 1
+    fi
+  fi
 
   echo "==> Applying agy-go host-bridge patch..."
   git -C "${WORK_SRC}" apply --check "${PATCH_FILE}"
