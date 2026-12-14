@@ -2,7 +2,7 @@
   <img src="docs/logo.png" width="108" height="108" alt="AGY Go Logo" />
 </p>
 
-<h1 align="center">AGY Go · NE0RUA 优化版</h1>
+<h1 align="center">AGY Go · opt</h1>
 
 <p align="center">
   <b>Google <a href="https://github.com/google-antigravity/antigravity-cli">Antigravity CLI (<code>agy</code>)</a> 的 Android 手机客户端、离线本机运行环境与 HyperOS 4 / 高刷优化分支</b><br />
