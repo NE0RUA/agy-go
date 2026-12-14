@@ -530,7 +530,7 @@ class AgyInstaller(private val context: Context) {
             bundledStream.use { input ->
                 FileOutputStream(tarball).use { output -> input.copyTo(output) }
             }
-            sourceLabel = "bundled-appine-debian13.tar.gz"
+            sourceLabel = "bundled-appine-debian13.tgz"
         } else {
             listener.onProgress("rootfs", 0.10, "正在下载 Debian 13 (trixie) 官方镜像 (~50 MB)…")
             listener.onLog("[appine-installer] downloading ${AppineRuntime.DEBIAN13_ROOTFS_URL}")

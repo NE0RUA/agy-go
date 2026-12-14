@@ -10,7 +10,7 @@ This file lists third-party source code, fonts, and icons adapted or bundled in 
 - **Upstream Project**: AGY Go — https://github.com/Kailian5922/agy-go (GNU AGPL-3.0)
 - **Modification Date**: 2026-12-14 (per GNU AGPL-3.0 §5(a))
 - **Summary of Modifications**:
-  - Added offline packaging of the Appine user-space Linux engine (`libappine_run.so`) and Debian 13 (`trixie`) arm64 rootfs (`appine-debian13.tar.gz`) in CI/Release workflows and `tooling/build-apk.sh --with-appine`, resolving in-app runtime download/install failures.
+  - Added offline packaging of the Appine user-space Linux engine (`libappine_run.so`) and Debian 13 (`trixie`) arm64 rootfs (`appine-debian13.tgz`) in CI/Release workflows and `tooling/build-apk.sh --with-appine`, resolving in-app runtime download/install failures.
   - Added an independent user toggle (`settingsProvider.predictiveBack`) for Android predictive back / edge swipe-back gesture preview.
   - Enabled real-time Gaussian backdrop blur (`SlidingGlass(..., liveBlur: true)`) on the left `SessionsDrawer` and right `QuickPanel` during slide/drag motion.
   - Added HyperOS 4 / Snapdragon 8 Elite optimizations: MIUIX-style progressive edge blur shader (`shaders/progressive_blur.frag`), 120Hz LTPO frame-rate & thermal hysteresis policy, HyperOS 4 Super Island / Android 16 Live Updates approval actions, streaming Markdown block caching, Edge-to-Edge transparent status bar defaults, idle `WakeLock`/`WifiLock` release, and native floating overlay blur.

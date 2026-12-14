@@ -2,7 +2,7 @@
 
 本指南适用于在当前 Windows 电脑上将工作区 `F:\Gemini-work\agy-go-opt` 推送到你的 GitHub 仓库 **`https://github.com/NE0RUA/agy-go`**，并通过 GitHub Actions 在云端自动完成：
 - Rust 交叉编译 Appine 用户态内核运行器（`libappine_run.so`）
-- 下载并 SHA-256 校验 Debian 13 (`trixie`) arm64 镜像（`appine-debian13.tar.gz`）并离线打包进 APK
+- 下载并 SHA-256 校验 Debian 13 (`trixie`) arm64 镜像（`appine-debian13.tgz`）并离线打包进 APK
 - 运行 Dart / Flutter / Kotlin 单元测试与静态检查
 - 自动生成测试版 APK 及正式版 GitHub Release（内置应用内更新将直连 `NE0RUA/agy-go`）
 
@@ -107,8 +107,8 @@ Write-Host "已复制到剪贴板！"
 
 只要 `git push` 到 `main` 分支，GitHub Actions 会自动运行 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)：
 1. `dart-packages`：分析并测试 `acp_client` 与 `agy_remote`。
-2. `appine-runner`：执行 `bash runtime/build-appine.sh --host-test` 与 `--with-rootfs`，交叉编译 `libappine_run.so` 并下载/校验 `appine-debian13.tar.gz`。
-3. `android-test-apk`：运行 `flutter analyze`、`flutter test`、`gradlew :app:testDebugUnitTest`，构建标准版 APK，并用 `unzip -Z1` 强制校验 APK 内已包含 `lib/arm64-v8a/libappine_run.so` 与 `assets/runtime/appine-debian13.tar.gz`。
+2. `appine-runner`：执行 `bash runtime/build-appine.sh --host-test` 与 `--with-rootfs`，交叉编译 `libappine_run.so` 并下载/校验 `appine-debian13.tgz`。
+3. `android-test-apk`：运行 `flutter analyze`、`flutter test`、`gradlew :app:testDebugUnitTest`，构建标准版 APK，并用 `unzip -Z1` 强制校验 APK 内已包含 `lib/arm64-v8a/libappine_run.so` 与 `assets/runtime/appine-debian13.tgz`。
 4. `android-proot-apk`：额外打包 PRoot Ubuntu 24.04 并校验生成双容器全量离线 APK。
 
 完成后进入仓库 **`Actions → CI & Test APK → 最新一次运行`** 页面的 **Artifacts** 区域，即可下载：

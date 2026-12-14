@@ -123,8 +123,8 @@
   1. **离线打包 Appine Linux（Debian 13）环境**：
      - 移除 `app/android/gradle.properties` 中硬编码的 PRoot `android.aapt2FromMavenOverride=/root/...` 路径，确保云端 GitHub Actions 与本地桌面环境均可直接编译。
      - 增强 `runtime/build-appine.sh` 的 `prepare_patched_source()`：当未初始化子模块时自动按 `APPINE_COMMIT` 浅克隆并应用最小补丁。
-     - `tooling/build-apk.sh` 新增 `--with-appine` 选项（自动构建 `libappine_run.so` 并打包 `appine-debian13.tar.gz`）与缺失资产告警。
-     - 升级 `.github/workflows/ci.yml` 与 `.github/workflows/release.yml`：自动执行 `runtime/build-appine.sh --host-test` 与 `--with-rootfs`，并通过 `unzip -Z1` 强制校验生成的标准版及 PRoot 版 APK 均已内置 `lib/arm64-v8a/libappine_run.so` 与 `assets/runtime/appine-debian13.tar.gz`。
+     - `tooling/build-apk.sh` 新增 `--with-appine` 选项（自动构建 `libappine_run.so` 并打包 `appine-debian13.tgz`）与缺失资产告警。
+     - 升级 `.github/workflows/ci.yml` 与 `.github/workflows/release.yml`：自动执行 `runtime/build-appine.sh --host-test` 与 `--with-rootfs`，并通过 `unzip -Z1` 强制校验生成的标准版及 PRoot 版 APK 均已内置 `lib/arm64-v8a/libappine_run.so` 与 `assets/runtime/appine-debian13.tgz`。
   2. **预见式返回手势开关**：
      - `app/lib/state/settings_state.dart` 新增 `predictiveBack`（默认 `true`，持久化键 `agy.predictiveBack`）。
      - `app/lib/ui/theme/motion.dart`（`AppMotionScope.predictiveBack`）与 `app/lib/app.dart` 透传开关状态。

@@ -40,9 +40,9 @@ jobs:
           set -euo pipefail
           bash runtime/build-appine.sh --with-rootfs
           test -f runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
-          test -f runtime/out/arm64-v8a/assets/runtime/appine-debian13.tar.gz
+          test -f runtime/out/arm64-v8a/assets/runtime/appine-debian13.tgz
           ls -lh runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
-          ls -lh runtime/out/arm64-v8a/assets/runtime/appine-debian13.tar.gz
+          ls -lh runtime/out/arm64-v8a/assets/runtime/appine-debian13.tgz
       - name: Upload Appine arm64 bundle artifact
         uses: actions/upload-artifact@v4
         with:
@@ -122,7 +122,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
-          test -f runtime/out/arm64-v8a/assets/runtime/appine-debian13.tar.gz
+          test -f runtime/out/arm64-v8a/assets/runtime/appine-debian13.tgz
       - name: Build Android arm64 standard release APK (with Appine Debian 13)
         env:
           AGY_KEYSTORE_BASE64: ${{ secrets.AGY_KEYSTORE_BASE64 }}
@@ -138,7 +138,7 @@ jobs:
           bash tooling/build-apk.sh --release --abi arm64
           cp app/build/app/outputs/flutter-apk/app-release.apk agy-go-arm64.apk
           unzip -Z1 agy-go-arm64.apk | grep -Fx 'lib/arm64-v8a/libappine_run.so'
-          unzip -Z1 agy-go-arm64.apk | grep -Fx 'assets/runtime/appine-debian13.tar.gz'
+          unzip -Z1 agy-go-arm64.apk | grep -Fx 'assets/runtime/appine-debian13.tgz'
       - name: Upload standard release APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -214,7 +214,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
-          test -f runtime/out/arm64-v8a/assets/runtime/appine-debian13.tar.gz
+          test -f runtime/out/arm64-v8a/assets/runtime/appine-debian13.tgz
           test -f runtime/out/arm64-v8a/assets/runtime/rootfs.tar.xz
           test -f runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
           test -f runtime/out/arm64-v8a/jniLibs/arm64-v8a/libproot.so
@@ -233,7 +233,7 @@ jobs:
           bash tooling/build-apk.sh --release --abi arm64
           cp app/build/app/outputs/flutter-apk/app-release.apk agy-go-arm64-proot.apk
           unzip -Z1 agy-go-arm64-proot.apk | grep -Fx 'lib/arm64-v8a/libappine_run.so'
-          unzip -Z1 agy-go-arm64-proot.apk | grep -Fx 'assets/runtime/appine-debian13.tar.gz'
+          unzip -Z1 agy-go-arm64-proot.apk | grep -Fx 'assets/runtime/appine-debian13.tgz'
           unzip -Z1 agy-go-arm64-proot.apk | grep -Fx 'lib/arm64-v8a/libproot.so'
           unzip -Z1 agy-go-arm64-proot.apk | grep -Fx 'assets/runtime/rootfs.tar.xz'
       - name: Upload PRoot release APK artifact

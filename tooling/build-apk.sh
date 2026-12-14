@@ -46,9 +46,9 @@ fi
 
 if [[ "$ABI" == "arm64" || "$ABI" == "all" ]]; then
   APPINE_SO="$ROOT/runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so"
-  APPINE_ROOTFS="$ROOT/runtime/out/arm64-v8a/assets/runtime/appine-debian13.tar.gz"
+  APPINE_ROOTFS="$ROOT/runtime/out/arm64-v8a/assets/runtime/appine-debian13.tgz"
   if [[ ! -f "$APPINE_SO" || ! -f "$APPINE_ROOTFS" ]]; then
-    echo "[build-apk] warning: Appine Debian 13 bundle incomplete (missing libappine_run.so or appine-debian13.tar.gz)." >&2
+    echo "[build-apk] warning: Appine Debian 13 bundle incomplete (missing libappine_run.so or appine-debian13.tgz)." >&2
     echo "[build-apk] hint: pass --with-appine or run: bash runtime/build-appine.sh --with-rootfs" >&2
   fi
 fi

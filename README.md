@@ -33,7 +33,7 @@
 ## ✨ 本二次修改版核心优化与新增功能
 
 1. **离线打包 Appine Linux（Debian 13 `trixie`）运行环境，彻底解决应用内下载/安装失败**
-   - 构建脚本（`tooling/build-apk.sh --with-appine` / `runtime/build-appine.sh --with-rootfs`）与 GitHub Actions（`ci.yml` / `release.yml`）已配置为自动编译 `libappine_run.so` 并打包 SHA-256 校验的 `appine-debian13.tar.gz` 到 APK 内部。
+   - 构建脚本（`tooling/build-apk.sh --with-appine` / `runtime/build-appine.sh --with-rootfs`）与 GitHub Actions（`ci.yml` / `release.yml`）已配置为自动编译 `libappine_run.so` 并打包 SHA-256 校验的 `appine-debian13.tgz` 到 APK 内部。
    - 发布产物会在 CI 中通过 `unzip -Z1` 强制校验内置资产完整性，安装 APK 后即可本地直接导入启动 Debian 13，不再卡在在线拉取阶段；同时保留「原生运行」与「PRoot Ubuntu 24.04」一键切换兜底。
 2. **预见式返回手势（Predictive Back）独立开关**
    - 新增持久化配置 `agy.predictiveBack`（默认开启），可在 **「设置 › 通用 › 预见式返回手势」** 或 **「设置 › 外观 › 视觉与性能 › 预见式返回手势」** 随时开启或关闭（也支持设置搜索直达）。

@@ -29,7 +29,7 @@ object AppineRuntime {
 
     const val GUEST_AGY_PATH = "/usr/local/bin/agy"
     const val BUNDLED_RUNNER_LIB_NAME = "libappine_run.so"
-    const val BUNDLED_ROOTFS_ASSET = "runtime/appine-debian13.tar.gz"
+    const val BUNDLED_ROOTFS_ASSET = "runtime/appine-debian13.tgz"
 
     /** Appine's `core/hal` requires Bionic `memfd_create` (Android 11 / API 30+). */
     const val MIN_ANDROID_API = 30

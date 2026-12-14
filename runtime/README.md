@@ -33,7 +33,7 @@ bash runtime/build-appine.sh --host-test
 bash runtime/build-appine.sh
 
 # Optionally also fetch and bundle Debian 13 (trixie) arm64 rootfs (~48 MB)
-# into runtime/out/arm64-v8a/assets/runtime/appine-debian13.tar.gz
+# into runtime/out/arm64-v8a/assets/runtime/appine-debian13.tgz
 bash runtime/build-appine.sh --with-rootfs
 ```
 
@@ -52,7 +52,7 @@ bash runtime/build-appine.sh --with-rootfs
 ```text
 runtime/out/arm64-v8a/
 ├── assets/runtime/
-│   ├── appine-debian13.tar.gz   # optional bundled Debian 13 rootfs for Appine
+│   ├── appine-debian13.tgz   # optional bundled Debian 13 rootfs for Appine
 │   ├── appine-manifest.json     # generated metadata for bundled Debian 13 rootfs
 │   └── rootfs.tar.xz            # optional bundled Ubuntu 24.04 rootfs for PRoot
 └── jniLibs/arm64-v8a/

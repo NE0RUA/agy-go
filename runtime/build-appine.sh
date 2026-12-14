@@ -195,7 +195,8 @@ fetch_debian13_rootfs() {
     rm -f "${cached}"
     exit 1
   fi
-  cp -f "${cached}" "${OUT_ROOT}/assets/runtime/appine-debian13.tar.gz"
+  rm -f "${OUT_ROOT}/assets/runtime/appine-debian13.tar.gz"
+  cp -f "${cached}" "${OUT_ROOT}/assets/runtime/appine-debian13.tgz"
   cat > "${OUT_ROOT}/assets/runtime/appine-manifest.json" <<EOF
 {
   "backend": "appine",
@@ -208,7 +209,7 @@ fetch_debian13_rootfs() {
   "license": "${APPINE_LICENSE}"
 }
 EOF
-  echo "==> Bundled Debian 13 rootfs at ${OUT_ROOT}/assets/runtime/appine-debian13.tar.gz"
+  echo "==> Bundled Debian 13 rootfs at ${OUT_ROOT}/assets/runtime/appine-debian13.tgz"
 }
 
 prepare_patched_source
