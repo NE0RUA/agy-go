@@ -42,6 +42,7 @@ void main() {
         Future<void> pumpRoute({required bool predictiveBack}) async {
           await tester.pumpWidget(
             MaterialApp(
+              key: ValueKey<bool>(predictiveBack),
               theme: buildLightTheme(accent: AppAccent.mist),
               builder: (context, child) => AppMotionScope(
                 fluid: true,
